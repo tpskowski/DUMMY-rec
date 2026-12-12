@@ -8,10 +8,11 @@
 
 ## Releases and updates
 
-- Use only https://github.com/tpskowski/DUMMY-rec/releases. Match the tag (`v0.9.0`) to `Cargo.toml` and `Cargo.lock` (`0.9.0`). The build generates Windows file and product versions from Cargo.
+- For every PR to main, increase the `dummy-rec` version in both `Cargo.toml` and `Cargo.lock` above the current base. Use a stable `MAJOR.MINOR.PATCH` with an unused `vMAJOR.MINOR.PATCH` tag. The build generates Windows file and product versions from Cargo.
+- Use only https://github.com/tpskowski/DUMMY-rec/releases. Keep both EXE names stable for the README's latest download links. Verify both links after publishing.
 - After dependency or font changes, run `python tools/notices.py` with Python 3.10+ and review the generated notices. Release CI runs `--check`. Keep third-party attribution separate from the project’s MIT terms.
 - Build the exact release commit from a clean Windows x64 checkout with `.\build.ps1`. Verify the About version and smoke-test recording and export.
 - Run `.\build-installer.ps1 -SkipBuild -SmokeTest` immediately after the Windows build. The pinned portable Inno compiler packages the tested EXE with licenses and the `DUMMY-rec.install` marker. Keep installed data in per-user LocalAppData and use setup for installed upgrades.
-- Push a tag only when authorized. `.github/workflows/release.yml` creates a draft with `DUMMY-rec.exe`, `DUMMY-rec-Setup.exe`, their SHA-256 files and notices. Verify notes and hashes before publishing. Publish v0.9.0 as a regular release for the latest-release channel. Follow [the upgrade test](docs/upgrade-test.md) for v1.0.0.
+- Push the matching tag only when authorized. `.github/workflows/release.yml` creates a draft with `DUMMY-rec.exe`, `DUMMY-rec-Setup.exe`, their SHA-256 files and notices. Verify notes and hashes before publishing a regular release to the latest-release channel. Follow [the upgrade test](docs/upgrade-test.md) for v1.0.0.
 - Preserve the portable updater's `--updated` startup signal across versions. The previous helper waits for it before releasing the rollback copy. Confirm only after the first native frame.
 - Keep checks asynchronous, optional and at most daily on startup. Never restart during capture, recovery or export. Test changes with local fixtures. Keep builds, update cache, settings, recordings and `.net-archive/` out of Git.
