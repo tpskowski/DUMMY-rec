@@ -1,0 +1,32 @@
+# Rust build output and portable Windows distribution
+/target/
+/.build-*/
+/dist/
+/.dummy-update-*/
+/update-cache.json
+/update-cache.lock
+*.pdb
+*.profraw
+*.profdata
+
+# Local preferences and recordings (including pre-rename sessions)
+settings.json
+Recordings/
+DUMMY-rec-[0-9]*-[0-9]*/
+DUMMY-REC-[0-9]*-[0-9]*/
+AbNaW-[0-9]*-[0-9]*/
+.dummy-rec-write-*.tmp
+settings.*.tmp
+
+# Local experiments, build logs and editor files
+/.local/
+*.log
+*.rs.bk
+*.swp
+*.swo
+/.vs/
+/.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini
+/.net-archive/

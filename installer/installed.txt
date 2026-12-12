@@ -1,0 +1,1 @@
+DUMMY:rec managed installation. Keep this file beside DUMMY-rec.exe to use per-user settings and installer upgrades.

@@ -1,0 +1,51 @@
+name: Draft Windows release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: write
+
+concurrency: release-${{ github.ref }}
+
+jobs:
+  release:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Check version and Windows toolchain
+        run: |
+          rustup default stable-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup component add rustfmt clippy rust-docs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $app = $metadata.packages | Where-Object name -eq 'dummy-rec'
+          if (!$app -or $env:GITHUB_REF_NAME -cne "v$($app.version)") {
+            throw "Tag $env:GITHUB_REF_NAME must match Cargo version v$($app.version)"
+          }
+
+      - name: Verify third-party notices
+        run: python tools/notices.py --check
+
+      - name: Check, test and build Windows x64
+        run: .\build.ps1
+
+      - name: Package and smoke-test installer, generate checksums and include notices
+        run: .\build-installer.ps1 -SkipBuild -SmokeTest
+
+      - name: Create draft with executable, checksum and licenses
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create $env:GITHUB_REF_NAME dist/DUMMY-rec.exe dist/DUMMY-rec.exe.sha256 dist/DUMMY-rec-Setup.exe dist/DUMMY-rec-Setup.exe.sha256 LICENSE THIRD-PARTY-NOTICES.txt dist/COPYRIGHT-library.html --repo $env:GITHUB_REPOSITORY --verify-tag --draft --generate-notes --title "DUMMY:rec $env:GITHUB_REF_NAME"

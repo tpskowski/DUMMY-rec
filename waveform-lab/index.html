@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DUMMY:rec • Waveform lab</title>
+<style>
+@font-face{font-family:Barlow;src:url(../assets/fonts/BarlowCondensed.ttf)}
+@font-face{font-family:Tech;src:url(../assets/fonts/ShareTechMono.ttf)}
+@font-face{font-family:Geist;src:url(../assets/fonts/Geist.ttf)}
+*{box-sizing:border-box}body{--bg:#060405;--ink:#f4e8dc;--muted:#b4a5a0;--accent:#f08724;--line:#623416;--red:#ff3929;--ok:#5ee39b;--panel:#100909;--rail:#decfc5;--font:Barlow,'Arial Narrow',sans-serif;margin:0;background:var(--bg);color:var(--ink);font:17px var(--font)}
+body[data-theme=Modern]{--bg:#09090b;--ink:#fafafa;--muted:#aaaab4;--accent:#d5b465;--line:#303035;--red:#ef5137;--ok:#d5b465;--panel:#151519;--rail:#943826;--font:Geist,sans-serif;font-size:14px}
+body[data-theme=Mono]{--bg:#090909;--ink:white;--muted:#aaa;--accent:#eee;--line:#373737;--red:white;--ok:#eee;--panel:#151515;--rail:#666;--font:Geist,sans-serif;font-size:14px}
+main{width:min(1220px,94%);margin:auto;padding:18px 0}header,nav,.row,footer,.toolbar{display:flex;align-items:center;gap:12px}header,footer{justify-content:space-between}header{border-bottom:1px solid var(--line);padding-bottom:14px}h1,h2{margin:0;font-weight:500}h1{font-size:1.4em;letter-spacing:.045em}b{color:var(--accent);font-weight:500}i{display:inline-block;width:42px;height:20px;background:repeating-linear-gradient(-55deg,var(--accent) 0 5px,transparent 5px 9px)}nav{gap:0}button{font:inherit;color:var(--ink);border:1px solid var(--line);background:var(--panel);padding:6px 13px;cursor:pointer}nav button+button{border-left:0}button:hover{color:var(--accent);outline:1px solid var(--accent)}button[aria-pressed=true],#play{color:var(--bg);background:var(--accent);border-color:var(--accent)}#play{width:100px;flex:none}#file{background:none;border-color:var(--accent);color:var(--accent)}.toolbar{margin:18px 0 6px;flex-wrap:wrap}.name{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:120px}.readout,.tag,.num,time{font:15px Tech,monospace}.tag{color:var(--ok);border:1px solid;padding:2px 6px;font-size:12px;letter-spacing:1px}.readout{font-size:20px;color:var(--accent)}time,footer,.hint{color:var(--muted)}.seek{position:relative;height:38px}.seek input{position:absolute;inset:0;opacity:0;width:100%;margin:0;cursor:pointer}.seek:focus-within{outline:1px solid var(--accent)}canvas{width:100%;height:100%;display:block}section{margin-top:18px}h2{font-size:1.2em;letter-spacing:.05em}.num{color:var(--accent);font-size:18px}.hint{margin-left:auto;text-align:right;font-size:.96em}.scope{height:clamp(105px,16vh,205px);cursor:crosshair;margin-top:6px}footer{border-top:1px solid var(--line);font-size:.9em;margin-top:16px;padding:12px 0;flex-wrap:wrap}a{color:inherit}body.drag main{outline:2px dashed var(--accent)}#error{color:var(--red)}[hidden]{display:none}
+@media(max-width:740px){.row,header{flex-wrap:wrap;gap:7px}.hint{width:100%;text-align:left}.toolbar{gap:8px}.name{order:-1;flex-basis:100%}button{padding:5px 9px}.tag{margin-left:auto}.readout{font-size:16px}i{width:25px}h1{font-size:1.15em}.scope{height:124px}}
+
+.tune{display:flex;align-items:center;flex-wrap:wrap;gap:12px 26px;padding:8px 0 10px;border-bottom:1px solid var(--line);margin-top:4px}
+.tune label{display:flex;align-items:center;gap:9px;flex:1}
+.tune input{min-width:64px;max-width:220px;flex:1;width:100%;accent-color:var(--accent);cursor:pointer}
+output{color:var(--accent);font:14px Tech,monospace;min-width:4ch}
+.tune button{font-size:.93em;padding:4px 10px}
+.tune label:has(input:disabled){opacity:.45}
+section{margin-top:12px}.scope{height:clamp(106px,15vh,205px)}
+@media(max-width:650px){.tune{gap:10px}.tune label{flex-basis:100%}}
+</style>
+<main>
+<header><div class="row"><i></i><h1><b>DUMMY:rec</b> / WAVEFORM LAB</h1></div><nav aria-label="Theme"><button aria-pressed="true">Original</button><button aria-pressed="false">Modern</button><button aria-pressed="false">Mono</button></nav></header>
+<div class="toolbar">
+<button id="play">▶ Play</button><span class="name" id="name">Demo / Pulse study</span>
+<div><span class="readout" id="clock">00:00.00</span> <time id="duration"></time></div>
+<button id="live" aria-pressed="false">Live history</button><button id="demo" hidden>Reset demo</button><button id="file">+ Open audio</button><input hidden type="file" id="browse" accept="audio/*,.flac,.wav,.mp3,.m4a,.ogg">
+</div>
+<div class="seek"><canvas id="overview"></canvas><input type="range" min="0" max="1" step=".001" value="0" id="seek" aria-label="Playback position"></div>
+<div class="tune">
+<label>Smoothing <input id="smooth" type="range" min="0" max="100" value="68"><output id="sval" for="smooth">68%</output></label>
+<label>Extra waves <input id="weave" type="range" min="0" max="100" value="86"><output id="wval" for="weave">86%</output></label>
+<button id="peaks" aria-pressed="false">Show raw peaks</button>
+<button id="compare" aria-pressed="false">Previous designs</button>
+</div>
+<div role="alert" id="error"></div>
+<section><div class="row"><span class="num">01</span><h2>ENERGY RIBBON</h2><span class="tag">RMS + PEAK</span><span class="hint">Louder passages bend the ribbon faster. Peaks set its width.</span></div><canvas class="scope" aria-label="Energy ribbon"></canvas></section>
+<section><div class="row"><span class="num">02</span><h2>SPECTRAL BRAID</h2><span class="tag">3 BANDS</span><span class="hint">Bass rises above the line. Treble falls below. Mids run through the center.</span></div><canvas class="scope" aria-label="Spectral braid"></canvas></section>
+<section><div class="row"><span class="num">03</span><h2>PEAK CONTOUR</h2><span class="tag">PEAK ONLY</span><span class="hint">The outer edge follows each hit. Inner lines trace the recent average.</span></div><canvas class="scope" aria-label="Peak contour"></canvas></section>
+<footer><span>Drop audio or click a trace to seek. Live history shows the last 10 seconds. Audio stays on this device.</span><span>50 ms per reading &nbsp; / &nbsp; <a href="../assets/EVA-UI-MIT.txt">EVA-UI</a> &nbsp; <a href="../assets/fonts/BarlowCondensed-OFL.txt">Barlow</a> · <a href="../assets/fonts/ShareTechMono-OFL.txt">Share Tech Mono</a> · <a href="../assets/fonts/Geist-OFL.txt">Geist</a></span></footer>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), scopes=[...document.querySelectorAll('.scope')];
+const palettes={Original:['#497eff','#e855c1','#ff672c'],Modern:['#8f9bdc','#e8441f','#d5b465'],Mono:['#888','#bbb','#fff']};
+let live=false;
+let ink=palettes.Original,ctx,buffer,data,source,offset=0,epoch=0,windowStart=0,span=0,version=0;
+const tau=2*Math.PI, clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x));
+// Original short instrumental. The player and the analyzers use the same PCM.
+function demo(){
+ const rate=24000, audio=new AudioBuffer({length:rate*20,sampleRate:rate,numberOfChannels:1});
+ const pcm=audio.getChannelData(0);let seed=13;
+ for(let i=0;i<pcm.length;i++){
+  const t=i/rate,beat=Math.floor(t*2),u=t%0.5,v=t%0.25;
+  const root=[55,65.406,49,41.203,55,73.416,65.406,49,41.203,55][Math.floor(t/2)];
+  const a=t%2,bar=Math.floor(t/2),f=root*[4,6,8,12,9,6,8,6][Math.floor(a*4)];
+  const noise=(seed=seed*16807%2147483647)/1073741824-1;
+  const kick=.64*Math.exp(-u*14)*Math.sin(tau*(49*u+2.4*(1-Math.exp(-u*40))));
+  const bass=.32*Math.sin(tau*root*a)*Math.exp(-a*1.45);
+  const hats=noise*.22*Math.exp(-75*v)*(beat%3?1:.3);
+  const snare=beat%2?noise*.36*Math.exp(-22*u):0;
+  const keys=(Math.sin(tau*f*v)+.38*Math.sin(tau*f*2.01*v))*.22*Math.exp(-v*10);
+  const pad=.13*(Math.sin(tau*root*4*a)+Math.sin(tau*root*6*a))*Math.sin(Math.PI*a/2);
+  let y=kick+bass+snare+hats+keys+pad;
+  if(bar===1||bar===7)y=bass+pad+keys*.3;
+  if(bar===3||bar===8)y=keys*1.6+snare+hats;
+  if(bar===4)y=a<.75?0:keys*(a-.75)*1.6;
+  if(bar===9)y*=1-a*.5;
+  pcm[i]=.76*Math.tanh(y)*Math.min(1,v*450,(.25-v)*450);
+ }
+ return audio;
+}
+// Measure non-overlapping 50 ms intervals across all channels, without phase cancellation.
+function analyze(audio){
+ const sr=audio.sampleRate, channels=Array.from({length:audio.numberOfChannels},(_,n)=>audio.getChannelData(n));
+ const low=channels.map(()=>0),wide=low.slice(),k1=1-Math.exp(-tau*180/sr),k2=1-Math.exp(-tau*2400/sr);
+ const out=[];let phase=-.5;
+ for(let n=0;n<Math.ceil(audio.duration*20);n++){
+  const start=Math.round(n*sr/20),end=Math.min(audio.length,Math.round((n+1)*sr/20));
+  let p=0,q=0,b=0,m=0,h=0;
+  for(let c=0;c<channels.length;c++){
+   const samples=channels[c];let l=low[c],w=wide[c];
+   for(let i=start;i<end;i++){
+    const y=samples[i];l+=k1*(y-l);w+=k2*(y-w);
+    p=Math.max(p,Math.abs(y));q+=y*y;b+=l*l;m+=(w-l)**2;h+=(y-w)**2;
+   }
+   low[c]=l;wide[c]=w;
+  }
+  const count=Math.max(1,(end-start)*channels.length),r=Math.sqrt(q/count);
+  phase+=.21*r;
+  out.push({p:Math.sqrt(clamp(p)),r:Math.sqrt(clamp(2.8*r)),phase,
+   b:Math.sqrt(clamp(3.6*Math.sqrt(b/count))),m:Math.sqrt(clamp(4*Math.sqrt(m/count))),h:Math.sqrt(clamp(9*Math.sqrt(h/count)))});
+ }
+ // A trailing average can be computed in the recorder without reading future audio.
+ for(let i=0;i<out.length;i++){
+  const d=out[i];
+  for(const key of ['p','r','b','m','h']){
+   let sum=0,weight=0;
+   for(let j=0;j<=Math.min(i,12);j++){sum+=out[i-j][key]*(13-j);weight+=13-j}
+   d[key+'Avg']=d.p?sum/weight:0;
+  }
+ }
+ return out;
+}
+const format=t=>[Math.floor(t/60),Math.floor(t%60)].map(x=>String(x).padStart(2,'0')).join(':');
+function now(){return source?Math.min(buffer.duration,offset+ctx.currentTime-epoch):offset}
+function pause(){
+ if(source){offset=now();source.onended=null;source.stop();source.disconnect();source=null}
+ $('play').textContent='▶ Play';paint();
+}
+function start(){
+ if(offset>=buffer.duration)offset=0;
+ source=ctx.createBufferSource();source.buffer=buffer;source.connect(ctx.destination);
+ source.onended=()=>{source=null;offset=buffer.duration;pause()};
+ epoch=ctx.currentTime;source.start(0,offset);$('play').textContent='Ⅱ Pause';animate();
+}
+function seek(t){const playing=!!source;pause();offset=clamp(t,0,buffer.duration);if(playing&&offset<buffer.duration)start();else paint()}
+function setAudio(audio,name,isDemo=false){
+ pause();data=analyze(audio);buffer=audio;offset=0;span=Math.min(20,audio.duration);
+ $('name').textContent=name;$('demo').hidden=isDemo;$('duration').textContent='/ '+format(audio.duration);
+ $('error').textContent='';paint();
+}
+async function load(file){
+ if(!file)return;
+ const id=++version;pause();
+ try{
+  $('error').textContent='Decoding audio…';
+  ctx??=new AudioContext();
+  const audio=await ctx.decodeAudioData(await file.arrayBuffer());
+  if(id===version)setAudio(audio,file.name);
+ }catch{if(id===version)$('error').textContent='Could not decode this file. Try a WAV or MP3.'}
+}
+$('play').onclick=async()=>{if(source)return pause();ctx??=new AudioContext();await ctx.resume();if(!source)start()};
+$('live').onclick=()=>{live=!live;$('live').setAttribute('aria-pressed',String(live));paint()};
+$('file').onclick=()=>$('browse').click();
+$('browse').onchange=e=>{load(e.target.files[0]);e.target.value=''};
+$('demo').onclick=()=>{version++;setAudio(demo(),'Demo / Pulse study',true)};
+$('seek').oninput=e=>seek(e.target.value*buffer.duration);
+document.ondragover=e=>{e.preventDefault();document.body.classList.add('drag')};
+document.ondragleave=()=>document.body.classList.remove('drag');
+document.ondrop=e=>{e.preventDefault();document.body.classList.remove('drag');load(e.dataTransfer.files[0])};
+for(const button of document.querySelectorAll('nav button'))button.onclick=()=>{
+ for(const b of button.parentNode.children)b.setAttribute('aria-pressed',String(b===button));
+ document.body.dataset.theme=button.textContent;ink=palettes[button.textContent];paint()
+};
+for(const canvas of scopes)canvas.onclick=e=>seek(windowStart+span*e.offsetX/canvas.clientWidth);
+</script>
+<script>
+function setup(canvas){
+ const w=canvas.clientWidth,h=canvas.clientHeight,dpr=Math.min(devicePixelRatio,2);
+ if(canvas.width!==Math.round(w*dpr)||canvas.height!==Math.round(h*dpr)){
+  canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr)
+ }
+ const c=canvas.getContext('2d');c.setTransform(dpr,0,0,dpr,0,0);c.clearRect(0,0,w,h);return {c,w,h}
+}
+const descriptions=[
+ 'The wide sweep follows energy. The strands spread on louder notes.',
+ 'Low and high frequencies bend in opposite directions.',
+ 'The outline tracks volume. Woven strands stay inside it.'
+];
+const hints=[...document.querySelectorAll('.hint')],previous=hints.map(h=>h.textContent);
+let compare=false,raw=false;
+function tune(){
+ $('sval').value=$('smooth').value+'%';$('wval').value=$('weave').value+'%';
+ for(const id of ['smooth','weave'])$(id).disabled=compare;
+ hints.forEach((h,i)=>h.textContent=(compare?previous:descriptions)[i]);
+ paint()
+}
+$('compare').onclick=()=>{compare=!compare;$('compare').setAttribute('aria-pressed',String(compare));tune()};
+$('peaks').onclick=()=>{raw=!raw;$('peaks').setAttribute('aria-pressed',String(raw));paint()};
+$('weave').oninput=$('smooth').oninput=tune;
+// Symmetric smoothing keeps a hit centered on its timestamp. Never reach across
+// a silent interval or use unplayed samples in the rolling preview.
+function contours(first,last,limit){
+ const amount=Number($('smooth').value)/100,sigma=.3+amount*6,radius=Math.ceil(sigma*2.6);
+ const weights=Array.from({length:radius+1},(_,i)=>Math.exp(-.5*(i/sigma)**2));
+ const curves=[];
+ for(let i=first;i<last;i++){
+  const d=data[i];let p=d.p,r=d.r,b=d.b,h=d.h,m=d.m,total=1,theta=d.phase,phaseWeight=1;
+  if(d.p)for(const sign of [-1,1]){
+   for(let j=1;j<=radius;j++){
+    const n=i+sign*j;
+    if(n<0||n>=limit)break;
+    const v=data[n],w=weights[j];
+    if(!v.p){for(let k=j;k<=radius;k++)total+=weights[k];break}
+    theta+=v.phase*w;phaseWeight+=w;p+=v.p*w;r+=v.r*w;b+=v.b*w;h+=v.h*w;m+=v.m*w;total+=w;
+   }
+  }
+  const level=p/total;
+  curves.push({level,energy:r/total,bass:b/total,treble:h/total,body:m/total,theta:theta/phaseWeight,beat:i*tau/125})
+ }
+ return curves
+}
+function paint(){
+ if(!buffer)return;
+ const t=now(),style=getComputedStyle(document.body),css=name=>style.getPropertyValue('--'+name);
+ const accent=css('accent'),muted=css('muted'),rail=css('rail'),original=ink===palettes.Original;
+ span=Math.min(live?10:20,buffer.duration);windowStart=live?t-span:clamp(t-span*.65,0,buffer.duration-span);
+ $('seek').value=t/buffer.duration;
+ $('clock').textContent=format(t)+'.'+String(Math.floor(t*100)%100).padStart(2,'0');
+ const {c:o,w:ow,h:oh}=setup($('overview'));
+ for(let x=0;x<ow;x+=3){
+  let peak=0;
+  for(let i=Math.floor(x*data.length/ow);i<Math.min(data.length,Math.ceil((x+3)*data.length/ow));i++)peak=Math.max(peak,data[i].p);
+  o.fillStyle=x/ow<=t/buffer.duration?accent:muted;o.globalAlpha=x/ow<=t/buffer.duration?1:.53;
+  o.fillRect(x,(1-peak)*oh/2,2,Math.max(1,oh*peak))
+ }
+ o.globalAlpha=1;o.fillStyle=accent;o.fillRect((ow-2)*t/buffer.duration,0,2,oh);
+ const first=Math.max(0,Math.floor(windowStart*20)-2),limit=live?Math.floor(t*20):data.length;
+ const last=Math.min(limit,Math.ceil((windowStart+span)*20)+2);
+ const curves=compare?[]:contours(first,last,limit),weave=Number($('weave').value)/100;
+ scopes.forEach((canvas,kind)=>{
+  const {c,w,h}=setup(canvas),top=3,bot=h-21,mid=(top+bot)/2,amp=(bot-top)*.46;
+  const x=sec=>(sec-windowStart)*w/span;
+  c.fillStyle=rail;c.globalAlpha=.65;
+  for(let j=1;j<5;j++)for(const y of [top+15,mid,bot-15]){
+   const a=w*j/5;c.fillRect(a-4,y,9,1);c.fillRect(a,y-4,1,9)
+  }
+  c.fillStyle=muted;c.globalAlpha=.26;c.fillRect(0,mid,w,1);c.globalAlpha=1;
+  c.fillStyle=rail;for(const y of [top,bot])c.fillRect(0,y,w,original?2:1);
+  c.fillStyle=muted;c.font='12px Tech,monospace';c.textAlign='center';
+  const step=span<5?.25:1,major=w<550?5:2;
+  for(let i=Math.max(0,Math.ceil(windowStart/step));i*step<=windowStart+span;i++){
+   const px=x(i*step);c.fillRect(px,bot+2,1,i%major?3:6);
+   if(i%major===0)c.fillText(step===1?format(i):Number((i*step).toFixed(2))+'s',clamp(px,21,w-21),h-1);
+  }
+  c.save();c.beginPath();c.rect(0,top+2,w,bot-top-2);c.clip();
+
+  const points=[];
+  for(let i=first;i<last;i++){
+   const d=data[i],p=d.p,ph=d.phase;
+   const center=.80*Math.sin(ph)*(.88*d.rAvg+.12*d.r);
+   const radius=Math.min(.97-Math.abs(center),.62*(.42*p+.58*d.pAvg)*(.18+.82*Math.abs(Math.cos(ph))));
+   const a={i,x:x((i+.5)/20),p,center,radius,
+    bass:.88*(.73*d.bAvg+.27*d.b),treble:.85*(.58*d.hAvg+.42*d.h),
+    body:.34*(d.mAvg+d.m),outer:.9*p,inner:.86*Math.min(p,d.pAvg)};
+   if(!compare)Object.assign(a,curves[i-first]);
+   points.push(a)
+  }
+  function line(color,opacity,thickness,value){
+   c.globalAlpha=opacity;c.lineWidth=thickness;c.strokeStyle=color;c.beginPath();
+   let prev;
+   for(const a of points){
+    const y=mid-amp*value(a);
+    if(!prev||(!a.p&&!prev.p))c.moveTo(a.x,y);
+    else if(!compare)c.lineTo(a.x,y);
+    else {const dx=(a.x-prev.x)*.38;c.bezierCurveTo(prev.x+dx,prev.y,a.x-dx,y,a.x,y)}
+    prev={x:a.x,y,p:a.p}
+   }
+   c.stroke()
+  }
+  function rings(color,center,radius){
+   c.strokeStyle=color;c.lineWidth=.85;c.globalAlpha=.66;c.beginPath();
+   for(const a of points){
+    const r=radius(a)*amp;
+    if(a.i%16||r<3||!a.p)continue;
+    const y=mid-amp*center(a),rx=Math.min(5.5,r*.55);c.moveTo(a.x+rx,y);c.ellipse(a.x,y,rx,r,0,0,tau)
+   }
+   c.stroke()
+  }
+  if(!compare){
+   const strand=(k,n)=>ink[Math.min(2,Math.floor(k*3/n))];
+   if(kind===0){
+    // Phase offsets create folds without moving the timeline or driving the level.
+    for(const a of points){
+     a.loud=.63*a.level+.37*a.energy;
+     a.axis=a.theta*1.36+.34*Math.sin(a.beat*.74);
+
+
+    }
+    for(let k=0;k<6;k++)line(ink[2],.28*weave,1,a=>a.loud*.78*Math.sin(a.axis+1.6+weave*k*.18));
+    for(let k=0;k<12;k++){
+     const f=k/11-.5;
+     line(strand(k,12),.92,original?1.2:1,a=>a.loud*(.89*Math.sin(a.axis+weave*f*1.53)+f*.18));
+    }
+    const edge=(a,f)=>a.loud*(.89*Math.sin(a.axis+weave*f*1.53)+f*.18);
+    rings(ink[1],a=>(edge(a,.5)+edge(a,-.5))/2,a=>Math.abs(edge(a,.5)-edge(a,-.5))/2)
+   }else if(kind===1){
+    for(let k=0;k<7;k++){
+     const f=k/6;
+     line(ink[0],.48+f*.5,1.1,a=>a.bass*(.32+.6*f+.53*weave*(Math.sin(a.beat*.84+f*1.35)-.85)));
+     line(ink[2],.48+f*.5,1.1,a=>-a.treble*(.32+.6*f+.53*weave*(Math.sin(a.beat*1.17+f*1.35+.8)-.85)));
+    }
+    for(let k=-2;k<=2;k++)line(ink[1],.86,1,a=>a.body*(.13*k+weave*.52*Math.sin(a.beat+.37*k)))
+   }else{
+    for(const sign of [-1,1])line(ink[0],.93,1.4,a=>sign*a.level);
+    for(let j=0;j<2;j++)for(let k=0;k<7;k++){
+     const f=k/6-.5;
+     line(j?ink[2]:ink[1],.76,1.02,a=>a.level*(weave*.82*Math.sin(a.beat*(j?1:1.28)+j*2.5+f*1.12)+f*.32))
+    }
+    for(const side of [-1,1]){
+     line(ink[0],.37,1,a=>side*a.level*(.78+.11*weave*Math.sin(a.beat*1.4)));
+    }
+    rings(ink[1],a=>a.level*weave*.69*Math.sin(a.beat*1.28),a=>a.level*.27*weave)
+   }
+  }else if(kind===0){
+   for(let k=0;k<5;k++)line(ink[2],.32,1,a=>-.77*a.center+(k/2-1)*a.radius*.65);
+   for(let k=0;k<9;k++)line(ink[Math.floor(k/3)],.93,original?1.12:.96,a=>a.center+(k/4-1)*a.radius);
+   rings(ink[1],a=>a.center,a=>a.radius)
+  }else if(kind===1){
+   for(let k=0;k<6;k++){
+    line(ink[0],.5+k*.09,1.2,a=>a.bass*(.25+.15*k));
+    line(ink[2],.5+k*.09,1.2,a=>-a.treble*(.25+.15*k))
+   }
+   for(let k=-2;k<=2;k++)line(ink[1],.82,1,a=>a.body*k*.22+(a.bass-a.treble)*.26);
+   rings(ink[1],a=>(a.bass-a.treble)*.5,a=>(a.bass+a.treble)*.5)
+  }else{
+   for(const sign of [-1,1])for(let k=1;k<=7;k++){
+    line(ink[k<=2?2:k<=5?1:0],.55+.055*k,k===7?1.35:1,a=>sign*(k<=5?a.inner*k/5:a.inner+(a.outer-a.inner)*(k-5)/2))
+   }
+   rings(ink[2],()=>0,a=>a.inner)
+  }
+  if(raw){
+   c.globalAlpha=.72;c.fillStyle=rail;
+   for(const a of points)if(a.p)for(const side of [-1,1])c.fillRect(a.x-1,mid+side*amp*a.p-1,2,2)
+  }
+  c.restore();c.fillStyle=accent;const head=clamp(x(t),1,w-1);
+  c.fillRect(head-1,top,2,bot-top);c.fillRect(head-4,0,8,6)
+ })
+}
+let raf;
+function animate(){cancelAnimationFrame(raf);if(!source)return;paint();raf=requestAnimationFrame(animate)}
+window.onresize=paint;
+setAudio(demo(),'Demo / Pulse study',true);tune();
+document.fonts.ready.then(paint);
+</script>
+</html>
