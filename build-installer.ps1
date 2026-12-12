@@ -72,6 +72,22 @@ try {
             foreach ($file in 'DUMMY-rec.install','Start\DUMMY-rec.lnk','Desktop\DUMMY-rec.lnk','licenses\LICENSE','licenses\THIRD-PARTY-NOTICES.txt','licenses\COPYRIGHT-library.html') {
                 if (!(Test-Path -LiteralPath "$folder\$file")) { throw "Missing $file" }
             }
+            if ((Get-Content -LiteralPath "$folder\DUMMY-rec.scope" -Raw) -cne 'user') { throw 'Incorrect upgrade scope' }
+            # Hold the old EXE against replacement until setup acknowledges the request.
+            $stage = ".dummy-update-$token"
+            $ready = [Threading.EventWaitHandle]::new($false, 'ManualReset', "Local\DUMMY-rec-ready-$stage")
+            $locked = [IO.File]::Open($fixture, 'Open', 'Read', 'Read')
+            try {
+                $upgrade = Start-Process -FilePath $test -ArgumentList "$options /DUMMYUPDATE=$stage" -WindowStyle Hidden -PassThru
+                if (!$ready.WaitOne(15000)) { throw 'Setup did not signal readiness' }
+                if ($upgrade.HasExited) { throw 'Setup did not wait for the recorder' }
+            } finally {
+                $locked.Dispose()
+                $ready.Dispose()
+                if ($upgrade) { $upgrade.WaitForExit() }
+            }
+            if ($upgrade.ExitCode) { throw "Update handoff failed: $($upgrade.ExitCode)" }
+            if ((Get-Content "$folder\DUMMY-rec.install" -Raw -Encoding UTF8) -cne "Recordings=$audio") { throw 'Upgrade changed recording defaults' }
             'keep' | Set-Content -LiteralPath "$folder\user-data.txt"
             Invoke-SetupProcess $test $options
             if ($key.GetValue('Path') -cne "$baseline;$folder" -or $key.GetValueKind('Path') -ne 'String') { throw 'Incorrect PATH after upgrade' }

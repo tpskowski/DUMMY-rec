@@ -36,6 +36,7 @@ Name: "addpath"; Description: "Add DUMMY-rec to &PATH to launch the app from a t
 [Files]
 Source: "..\dist\DUMMY-rec.exe"; DestDir: "{app}"; Flags: replacesameversion
 Source: "installed.txt"; DestDir: "{app}"; DestName: "DUMMY-rec.install"; Flags: ignoreversion; AfterInstall: SaveRecordingDefault
+Source: "installed.txt"; DestDir: "{app}"; DestName: "DUMMY-rec.scope"; Flags: ignoreversion; AfterInstall: SaveScope
 Source: "..\LICENSE"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\dist\COPYRIGHT-library.html"; DestDir: "{app}\licenses"; Flags: ignoreversion
@@ -50,12 +51,39 @@ Name: "{autodesktop}\DUMMY-rec"; Filename: "{app}\DUMMY-rec.exe"; Tasks: desktop
 #endif
 
 [Run]
-Filename: "{app}\DUMMY-rec.exe"; Description: "Launch DUMMY:rec"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\DUMMY-rec.exe"; Parameters: "{code:LaunchArgs}"; Description: "Launch DUMMY:rec"; Flags: postinstall nowait skipifsilent
+#ifndef SmokeTest
+Filename: "{app}\DUMMY-rec.exe"; Parameters: "{code:LaunchArgs}"; Flags: nowait runasoriginaluser; Check: IsAppUpdate
+#endif
 
 [Code]
 var
   RecordingPage: TInputQueryWizardPage;
-  DefaultFolder: String;
+  DefaultFolder, UpdateStage: String;
+  Upgrading: Boolean;
+
+function IsAppUpdate: Boolean;
+begin
+  Result := UpdateStage <> '';
+end;
+
+function LaunchArgs(Param: String): String;
+begin
+  Result := '';
+  if IsAppUpdate then Result := '--upgraded ' + UpdateStage
+  else if Upgrading then Result := '--upgraded';
+end;
+
+function InstallScope: String;
+begin
+  if IsAdminInstallMode then Result := 'machine' else Result := 'user';
+end;
+
+procedure SaveScope;
+begin
+  if not SaveStringToFile(ExpandConstant('{app}\DUMMY-rec.scope'), InstallScope, False) then
+    RaiseException('Could not save the update scope.');
+end;
 
 function CustomRecordingFolder: String;
 begin
@@ -79,6 +107,7 @@ var
   Browse: TNewButton;
   Help: String;
 begin
+  UpdateStage := ExpandConstant('{param:DUMMYUPDATE|}');
   if IsAdminInstallMode then
     DefaultFolder := '%LOCALAPPDATA%\DUMMY-rec\Recordings'
   else
@@ -130,6 +159,30 @@ function CreateFile(Name: String; Access, Share: Cardinal; Security: NativeInt;
 function CloseHandle(Handle: NativeInt): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
 
+function OpenReadyEvent(Access: Cardinal; Inherit: Boolean; Name: String): NativeInt;
+  external 'OpenEventW@kernel32.dll stdcall';
+function SignalReadyEvent(Handle: NativeInt): Boolean;
+  external 'SetEvent@kernel32.dll stdcall';
+
+function ReadyToUpgrade(AppDir: String): Boolean;
+var
+  Scope: AnsiString;
+  Event: NativeInt;
+  I: Integer;
+begin
+  Result := False;
+  if not WizardSilent or (Length(UpdateStage) <> 46) or
+    (Copy(UpdateStage, 1, 14) <> '.dummy-update-') then exit;
+  for I := 15 to 46 do
+    if Pos(Copy(UpdateStage, I, 1), '0123456789abcdef') = 0 then exit;
+  if not LoadStringFromFile(AppDir + '\DUMMY-rec.scope', Scope) or
+     (String(Scope) <> InstallScope) then exit;
+  Event := OpenReadyEvent(2, False, 'Local\DUMMY-rec-ready-' + UpdateStage);
+  if Event = 0 then exit;
+  Result := SignalReadyEvent(Event);
+  CloseHandle(Event);
+end;
+
 function ValidRecordingFolder(Folder: String): Boolean;
 var
   I: Integer;
@@ -148,8 +201,9 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  AppDir, Exe, Folder: String;
+  AppDir, Exe, Folder, OldVersion: String;
   Handle: NativeInt;
+  Retries: Integer;
 begin
   Result := '';
   Folder := CustomRecordingFolder;
@@ -167,12 +221,31 @@ begin
     if Result <> '' then exit;
   end;
   Exe := AppDir + '\DUMMY-rec.exe';
+  if IsAppUpdate and not FileExists(Exe) then begin
+    Result := 'The installed recorder could not be found.';
+    exit;
+  end;
   if FileExists(Exe) then begin
     if not FileExists(AppDir + '\DUMMY-rec.install') then begin
       Result := 'A portable copy already exists here. Choose a different folder.';
       exit;
     end;
-    Handle := CreateFile(Exe, $40000000, 7, 0, 3, 0, 0);
+    Upgrading := GetVersionNumbersString(Exe, OldVersion) and (OldVersion <> '{#AppVersion}.0');
+    Retries := 0;
+    if IsAppUpdate then begin
+      if not ReadyToUpgrade(AppDir) then begin
+        Result := 'Cannot confirm the running recorder or installation scope.';
+        exit;
+      end;
+      { Only the requesting app closes itself. Never terminate a recorder. }
+      Retries := 300;
+    end;
+    repeat
+      Handle := CreateFile(Exe, $40000000, 7, 0, 3, 0, 0);
+      if (Handle <> -1) or (Retries = 0) then break;
+      Sleep(100);
+      Retries := Retries - 1;
+    until False;
     if Handle = -1 then
       Result := 'Cannot update this copy. Finish recording and exporting, close DUMMY:rec, then retry.'
     else

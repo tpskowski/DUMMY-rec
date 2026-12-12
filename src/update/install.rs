@@ -1,6 +1,6 @@
-//! A temporary copy of the installed recorder performs the swap. No shell,
-//! elevated permissions, remote commands, or caller-selected target paths.
-use super::{CURRENT, EXE, MAX_EXE, Result, parse_tag, sha256};
+//! Portable updates use a temporary recorder copy. Managed installations
+//! run the verified setup program with the existing install scope.
+use super::{CURRENT, EXE, MAX_EXE, Package, Result, SETUP, parse_tag, sha256};
 use std::{
     env,
     fs::{self, File},
@@ -82,7 +82,7 @@ fn locked(path: &Path) -> Result<(File, Vec<u8>)> {
     Ok((f, bytes))
 }
 
-fn version_info(path: &Path, version: &str) -> bool {
+fn version_info(path: &Path, version: &str, installer: bool) -> bool {
     let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     // SAFETY: the file is pinned read-only. The version buffer lives through
     // both queries. Compare only the exact expected UTF-16 string lengths.
@@ -94,6 +94,29 @@ fn version_info(path: &Path, version: &str) -> bool {
         let mut buf = vec![0u32; (n as usize).div_ceil(4)];
         if GetFileVersionInfoW(path.as_ptr(), 0, n, buf.as_mut_ptr().cast()) == 0 {
             return false;
+        }
+        if installer {
+            // Inno pads the string version. Check the numeric file version instead.
+            let Ok(v) = semver::Version::parse(version) else {
+                return false;
+            };
+            let mut ptr = null_mut();
+            let mut len = 0;
+            if VerQueryValueW(buf.as_ptr().cast(), w!("\\"), &mut ptr, &mut len) == 0
+                || len < size_of::<VS_FIXEDFILEINFO>() as u32
+                || ptr.is_null()
+                || (ptr as usize) < buf.as_ptr() as usize
+                || (ptr as usize).saturating_add(size_of::<VS_FIXEDFILEINFO>())
+                    > buf.as_ptr() as usize + buf.len() * 4
+            {
+                return false;
+            }
+            let info = ptr.cast::<VS_FIXEDFILEINFO>().read_unaligned();
+            return info.dwSignature == 0xfeef04bd
+                && (info.dwFileVersionMS >> 16) as u64 == v.major
+                && (info.dwFileVersionMS & 0xffff) as u64 == v.minor
+                && (info.dwFileVersionLS >> 16) as u64 == v.patch
+                && info.dwFileVersionLS & 0xffff == 0;
         }
         for (key, value) in [
             (w!("\\StringFileInfo\\040904b0\\ProductName"), "DUMMY:rec"),
@@ -137,7 +160,7 @@ pub(super) fn verify(path: &Path, hash: &str, version: &str) -> Result<File> {
                 && h.get(24..26) == Some(&[0x0b, 0x02])
                 && h.get(23).is_some_and(|b| b & 0x20 == 0)
         })
-        || !version_info(path, version)
+        || !version_info(path, version, false)
     {
         return Err(invalid.into());
     }
@@ -159,7 +182,7 @@ fn cleanup(dir: &Path) {
     {
         return;
     }
-    for file in [EXE, OLD, HELPER] {
+    for file in [EXE, OLD, HELPER, SETUP] {
         let _ = fs::remove_file(dir.join(file));
     }
     let _ = fs::remove_dir(dir);
@@ -173,9 +196,73 @@ pub(super) struct Staged {
     hash: String,
 }
 
-pub(super) fn stage(data: &[u8], hash: &str, tag: &str) -> Result<Staged> {
+pub(super) enum Prepared {
+    Portable(Staged),
+    Installer(Setup),
+}
+
+pub(super) struct Setup {
+    _candidate: File,
+    folder: Folder,
+    command: Command,
+}
+
+fn setup_command(home: &Path, folder: &Path) -> Result<Command> {
+    let scope = fs::read_to_string(home.join("DUMMY-rec.scope"))
+        .map_err(|_| "Unknown installation scope. Run setup manually from GitHub.")?;
+    let scope = match scope.trim() {
+        "user" => "/CURRENTUSER",
+        "machine" => "/ALLUSERS",
+        _ => return Err("Invalid installation scope. Run setup manually from GitHub.".into()),
+    };
+    if !local(&home.join("DUMMY-rec.install")) || !local(&home.join(EXE)) {
+        return Err("Cannot verify the installed copy.".into());
+    }
+    let mut command = Command::new(folder.join(SETUP));
+    let mut dir = std::ffi::OsString::from("/DIR=");
+    dir.push(home);
+    command
+        .current_dir(folder)
+        .args(["/SILENT", "/NORESTART", "/SUPPRESSMSGBOXES", scope])
+        .arg(dir)
+        .arg(format!(
+            "/DUMMYUPDATE={}",
+            folder.file_name().unwrap().to_string_lossy()
+        ));
+    Ok(command)
+}
+
+impl Setup {
+    pub(super) fn launch(mut self) -> Result<()> {
+        let stage = self.folder.0.file_name().unwrap().to_str().unwrap();
+        // Setup signals only after any UAC prompt and preflight checks. If the
+        // user cancels, the old recorder stays open and drops the staged file.
+        start_confirmed(stage, &mut self.command).map_err(|_| "Setup cancelled or unable to start. The recorder is still open. Retry or run setup manually from GitHub.".to_owned())?;
+        // The restarted recorder cleans the locked setup file after setup exits.
+        std::mem::forget(self.folder);
+        Ok(())
+    }
+}
+
+pub(super) fn stage(data: &[u8], hash: &str, tag: &str, package: Package) -> Result<Prepared> {
     let target = env::current_exe().map_err(io)?;
-    stage_at(&target, data, hash, tag)
+    if package == Package::Portable {
+        return stage_at(&target, data, hash, tag).map(Prepared::Portable);
+    }
+    let folder =
+        Folder(new_folder(&env::temp_dir()).map_err(|_| "Cannot create temporary setup folder.")?);
+    let command = setup_command(target.parent().unwrap(), &folder.0)?;
+    let path = folder.0.join(SETUP);
+    write_new(&path, data)?;
+    let (file, bytes) = locked(&path)?;
+    if sha256(&bytes)? != hash || !version_info(&path, &parse_tag(tag)?.to_string(), true) {
+        return Err("Installer checksum or version mismatch. Download discarded.".into());
+    }
+    Ok(Prepared::Installer(Setup {
+        _candidate: file,
+        folder,
+        command,
+    }))
 }
 
 fn stage_at(target: &Path, data: &[u8], hash: &str, tag: &str) -> Result<Staged> {
@@ -407,10 +494,14 @@ pub(crate) fn startup_complete() {
             if !signal_ready(name) {
                 return; // Keep the backup if the helper cannot be reached.
             }
-        } else if flag != "--update-failed" {
+        } else if flag != "--update-failed" && flag != "--upgraded" {
             return;
         }
-        let dir = exe.parent().unwrap().join(name);
+        let dir = if flag == "--upgraded" {
+            env::temp_dir().join(name)
+        } else {
+            exe.parent().unwrap().join(name)
+        };
         let _ = thread::Builder::new()
             .name("update cleanup".into())
             .spawn(move || {
@@ -450,6 +541,48 @@ mod tests {
         let error = stage_at(&file, b"bad", "bad", "v1.0.0").err();
         fs::set_permissions(&file, original).unwrap();
         assert_eq!(error.as_deref(), Some(READ_ONLY));
+    }
+
+    #[test]
+    fn setup_preserves_scope_and_requires_managed_copy() {
+        let t = Temp::new();
+        let home = t.0.join("test install");
+        fs::create_dir(&home).unwrap();
+        let folder = Folder(new_folder(&t.0).unwrap());
+        assert!(setup_command(&home, &folder.0).is_err());
+        fs::write(home.join(EXE), []).unwrap();
+        fs::write(home.join("DUMMY-rec.install"), []).unwrap();
+        for (scope, expected) in [("user", "/CURRENTUSER"), ("machine", "/ALLUSERS")] {
+            fs::write(home.join("DUMMY-rec.scope"), scope).unwrap();
+            let command = setup_command(&home, &folder.0).unwrap();
+            assert_eq!(command.get_program(), folder.0.join(SETUP));
+            let args: Vec<_> = command.get_args().map(|s| s.to_str().unwrap()).collect();
+            assert!(args.contains(&expected) && args.contains(&"/NORESTART"));
+            assert!(args.contains(&format!("/DIR={}", home.display()).as_str()));
+            assert!(
+                args.iter()
+                    .any(|arg| arg.strip_prefix("/DUMMYUPDATE=").is_some_and(stage_name))
+            );
+        }
+        fs::write(home.join("DUMMY-rec.scope"), "invalid").unwrap();
+        assert!(setup_command(&home, &folder.0).is_err());
+    }
+
+    #[test]
+    fn setup_cancellation_keeps_recorder_and_removes_temporary_files() {
+        let temp = Temp::new();
+        let folder = Folder(new_folder(&temp.0).unwrap());
+        let path = folder.0.join(SETUP);
+        fs::write(&path, b"fixture").unwrap();
+        let mut command = Command::new(env::current_exe().unwrap());
+        command.args(["--exact", "update::install::tests::startup_child"]);
+        let setup = Setup {
+            _candidate: locked(&path).unwrap().0,
+            folder,
+            command,
+        };
+        assert!(setup.launch().is_err());
+        assert!(!path.exists());
     }
 
     #[test]

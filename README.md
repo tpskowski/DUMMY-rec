@@ -58,7 +58,11 @@ DUMMY:rec checks Windows media metadata about once a second, so cuts can be late
 
 At startup, DUMMY:rec checks [GitHub Releases](https://github.com/tpskowski/DUMMY-rec/releases) at most once every 24 hours. Disable this in **Settings** or check manually under **? → Check for updates**. A dot beside **?** means a newer stable version is available.
 
-For installed copies, choose **View on GitHub**, finish exports, close the app and run the new setup in the same folder. For portable copies, **Download & Restart** verifies the EXE against its SHA-256 checksum and waits for an idle recorder. If a recording starts during download, choose **Restart now** after export. Read-only installs require manual replacement. Keep the filename `DUMMY-rec.exe`.
+Choose **UPDATE NOW** to download and verify the update. Installed copies run setup in the same folder for the same users. Approve the Windows permission prompt if asked. Portable copies replace the EXE and retain a backup until the new version opens. If you start recording during the download, choose **RESTART NOW** after export.
+
+**Upgrading from 1.0 or earlier?** Installed copies need one manual update. Finish exports, close the app and run the [latest installer](https://github.com/tpskowski/DUMMY-rec/releases/latest/download/DUMMY-rec-Setup.exe) with the same folder and user option. Portable users can choose **Download & Restart**. If the folder is read-only, close the app and replace only `DUMMY-rec.exe` manually.
+
+After an upgrade, **What's new** shows the highlights once per user profile. These notes are included in the app and work offline.
 
 GitHub receives normal HTTPS requests. DUMMY:rec sends no telemetry, tokens, recordings, or settings. Release metadata is cached locally. The checksum detects corruption. Both files come from the same release and the EXE is currently unsigned.
 

@@ -20,6 +20,8 @@ pub use ui::Updates;
 const REPO: &str = "https://github.com/tpskowski/DUMMY-rec";
 const API: &str = "https://api.github.com/repos/tpskowski/DUMMY-rec/releases/latest";
 const EXE: &str = "DUMMY-rec.exe";
+const SETUP: &str = "DUMMY-rec-Setup.exe";
+const SETUP_SUM: &str = "DUMMY-rec-Setup.exe.sha256";
 const SUM: &str = "DUMMY-rec.exe.sha256";
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const MAX_EXE: usize = 128 * 1024 * 1024;
@@ -205,36 +207,58 @@ fn sha256(data: &[u8]) -> Result<String> {
     Ok(hash.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn checksum(data: &[u8]) -> Result<String> {
+fn checksum(data: &[u8], name: &str) -> Result<String> {
     let text = std::str::from_utf8(data).map_err(|_| "Invalid checksum encoding.")?;
     let hash = text
         .trim_end_matches(['\r', '\n'])
-        .strip_suffix("  DUMMY-rec.exe")
+        .strip_suffix(name)
+        .and_then(|s| s.strip_suffix("  "))
         .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        .ok_or("Invalid checksum file for DUMMY-rec.exe.")?;
+        .ok_or("Invalid checksum file for the selected download.")?;
     Ok(hash.to_ascii_lowercase())
 }
 
-fn download(shown: &Release, progress: &AtomicUsize) -> Result<install::Staged> {
-    let (data, sum) = obtain(shown, progress, latest()?, http::get)?;
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Package {
+    Portable,
+    Installer,
+}
+
+impl Package {
+    fn assets(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Portable => (EXE, SUM),
+            Self::Installer => (SETUP, SETUP_SUM),
+        }
+    }
+}
+
+fn download(
+    shown: &Release,
+    progress: &AtomicUsize,
+    package: Package,
+) -> Result<install::Prepared> {
+    let (data, sum) = obtain(shown, progress, package, latest()?, http::get)?;
     if progress.swap(STAGING, std::sync::atomic::Ordering::Relaxed) == CANCELLED {
         return Err("Cancelled.".into());
     }
-    install::stage(&data, &sum, &shown.tag_name)
+    install::stage(&data, &sum, &shown.tag_name, package)
 }
 
 fn obtain(
     shown: &Release,
     progress: &AtomicUsize,
+    package: Package,
     current: Option<Release>,
     get: impl Fn(&str, usize, Option<&AtomicUsize>) -> Result<Option<Vec<u8>>>,
 ) -> Result<(Vec<u8>, String)> {
+    let (name, sum_name) = package.assets();
     let current = current.ok_or("The selected release is no longer available.")?;
     if current.id != shown.id
         || current.tag_name != shown.tag_name
         || !current.available(CURRENT, None)?
-        || current.asset(EXE, MAX_EXE)? != shown.asset(EXE, MAX_EXE)?
-        || current.asset(SUM, 1024)? != shown.asset(SUM, 1024)?
+        || current.asset(name, MAX_EXE)? != shown.asset(name, MAX_EXE)?
+        || current.asset(sum_name, 1024)? != shown.asset(sum_name, 1024)?
     {
         return Err("The latest release changed. Check for updates again.".into());
     }
@@ -251,8 +275,8 @@ fn obtain(
         }
         Ok(data)
     };
-    let sum = checksum(&fetch(current.asset(SUM, 1024)?, None)?)?;
-    let exe = current.asset(EXE, MAX_EXE)?;
+    let sum = checksum(&fetch(current.asset(sum_name, 1024)?, None)?, name)?;
+    let exe = current.asset(name, MAX_EXE)?;
     let data = fetch(exe, Some(progress))?;
     if sha256(&data)? != sum {
         return Err("SHA-256 mismatch. The download was discarded.".into());

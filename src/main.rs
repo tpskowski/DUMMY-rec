@@ -153,6 +153,10 @@ impl App {
             notice,
             dirty: false,
         };
+        let upgraded = std::env::args_os()
+            .nth(1)
+            .is_some_and(|arg| arg == "--updated" || arg == "--upgraded");
+        app.init_release_notes(upgraded);
         app.recordings.startup = app.settings.cleanup_reminders && app.storage.is_ok();
         app.scan();
         if std::env::args_os()
@@ -679,7 +683,11 @@ impl eframe::App for App {
         self.poll_updates(ctx);
     }
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        if !self.updates.restarting {
+        if self.updates.restarting {
+            ui.centered_and_justified(|ui| {
+                ui.label("Preparing update…");
+            });
+        } else {
             self.recorder_ui(ui);
             self.recordings_window(ui.ctx());
             theme::resize_edges(ui.ctx());
