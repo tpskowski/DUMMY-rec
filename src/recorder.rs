@@ -1883,21 +1883,21 @@ pub(crate) mod tests {
             frame(&mut app, &ctx, size, vec![]);
             let rows = frame(&mut app, &ctx, size, vec![]);
             for expected in [
-                "Download & Restart",
-                "Local release notes",
-                "Remind me later",
+                "UPDATE NOW",
+                "REMIND ME LATER",
                 "View on GitHub",
-                "Skip version",
+                "SKIP VERSION",
             ] {
                 assert!(rows.iter().any(|(text, _)| text == expected), "{rows:?}");
             }
             app.storage.as_mut().unwrap().installed = true;
             let rows = frame(&mut app, &ctx, size, vec![]);
+            assert!(rows.iter().any(|(text, _)| text == "UPDATE NOW"));
             assert!(
-                rows.iter()
-                    .any(|(text, _)| text.contains("DUMMY-rec-Setup.exe"))
+                !rows
+                    .iter()
+                    .any(|(text, _)| text.contains("Local release notes"))
             );
-            assert!(!rows.iter().any(|(text, _)| text == "Download & Restart"));
             app.storage.as_mut().unwrap().installed = false;
             app.live = Some(Live::new(&app.settings).0);
             app.updates.request_restart();
@@ -1916,13 +1916,93 @@ pub(crate) mod tests {
             assert!(!app.updates.restart_requested());
             tx.send(Err("fixture".into())).unwrap();
             let _ = app.saving.take().unwrap().worker.join();
-            click(&mut app, &ctx, size, "Remind me later");
+            click(&mut app, &ctx, size, "REMIND ME LATER");
             assert!(app.settings.skipped_version.is_none());
             app.updates.fixture_release();
-            click(&mut app, &ctx, size, "Skip version");
+            click(&mut app, &ctx, size, "SKIP VERSION");
             assert_eq!(app.settings.skipped_version.as_deref(), Some("v99.0.0"));
         }
     }
+    #[test]
+    fn startup_update_waits_for_idle_then_prompts_only_once() {
+        let mut app = fixture();
+        let ctx = Context::default();
+        app.settings.auto_updates = true;
+        app.settings.theme.apply(&ctx);
+        let size = app.timeline_size;
+        app.live = Some(Live::new(&app.settings).0);
+        app.updates.fixture_startup();
+        let start = std::time::Instant::now();
+        while app.updates.checking() {
+            app.poll_updates(&ctx);
+            assert!(start.elapsed() < std::time::Duration::from_secs(3));
+            std::thread::yield_now();
+        }
+        assert!(!app.updates.popup_open());
+        app.live = None;
+        app.poll_updates(&ctx);
+        assert!(app.updates.popup_open());
+        click(&mut app, &ctx, size, "REMIND ME LATER");
+        app.poll_updates(&ctx);
+        assert!(!app.updates.popup_open());
+    }
+
+    #[test]
+    fn upgrade_highlights_once_per_profile_without_network() {
+        let temp = crate::session::tests::Temp::new();
+        let mut app = fixture();
+        let path = temp.0.join("settings.json");
+        app.storage = Ok(crate::storage::Storage {
+            path: path.clone(),
+            fallback: false,
+            installed: true,
+        });
+        app.settings.auto_updates = false;
+        app.settings.onboarding_done = false;
+        app.init_release_notes(false);
+        assert!(!app.updates.popup_open());
+        assert_eq!(
+            app.settings.last_seen_version.as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        app.settings.onboarding_done = true;
+        app.settings.last_seen_version = Some("1.0.0".into());
+        app.init_release_notes(false);
+        let ctx = Context::default();
+        app.settings.theme.apply(&ctx);
+        let size = vec2(420., 350.);
+        frame(&mut app, &ctx, size, vec![]);
+        let rows = frame(&mut app, &ctx, size, vec![]);
+        assert!(rows.iter().any(|(s, _)| s.contains("What's new")));
+        assert!(
+            !rows
+                .iter()
+                .any(|(s, _)| s.contains("##") || s.contains("**") || s.contains("How to update"))
+        );
+        assert!(
+            rows.iter()
+                .any(|(s, _)| s.contains("Fixture update highlights"))
+        );
+        assert_eq!(app.settings.last_seen_version.as_deref(), Some("1.0.0"));
+        assert!(!path.exists(), "showing notes must not acknowledge them");
+        click(&mut app, &ctx, size, "GOT IT");
+        assert!(!app.updates.popup_open());
+        app.settings = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        app.init_release_notes(true);
+        assert!(!app.updates.popup_open());
+        app.settings.last_seen_version = None;
+        app.init_release_notes(false);
+        assert!(app.updates.popup_open(), "legacy profile");
+        app.settings.last_seen_version = Some("99.0.0".into());
+        app.init_release_notes(true);
+        assert!(!app.updates.popup_open(), "downgrade");
+        app.settings.last_seen_version = None;
+        app.settings.onboarding_done = false;
+        app.init_release_notes(true);
+        assert!(app.updates.popup_open(), "upgrade flag");
+        assert!(!app.updates.checking());
+    }
+
     #[test]
     fn header_dispatches_window_commands() {
         use egui::{ViewportCommand::*, pos2};

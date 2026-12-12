@@ -7,8 +7,9 @@ AppPublisherURL=https://github.com/tpskowski/DUMMY-rec
 AppUpdatesURL=https://github.com/tpskowski/DUMMY-rec/releases
 PrivilegesRequired=lowest
 #ifdef SmokeTest
-AppId=DUMMY-rec-Smoke
-CreateUninstallRegKey=no
+; Isolate previous task choices and wizard data for each smoke run.
+AppId=DUMMY-rec-Smoke-{#SmokeTest}
+PrivilegesRequiredOverridesAllowed=commandline
 #else
 AppId=DUMMY-rec
 PrivilegesRequiredOverridesAllowed=dialog
@@ -36,6 +37,7 @@ Name: "addpath"; Description: "Add DUMMY-rec to &PATH to launch the app from a t
 [Files]
 Source: "..\dist\DUMMY-rec.exe"; DestDir: "{app}"; Flags: replacesameversion
 Source: "installed.txt"; DestDir: "{app}"; DestName: "DUMMY-rec.install"; Flags: ignoreversion; AfterInstall: SaveRecordingDefault
+Source: "installed.txt"; DestDir: "{app}"; DestName: "DUMMY-rec.scope"; Flags: ignoreversion; AfterInstall: SaveScope
 Source: "..\LICENSE"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\dist\COPYRIGHT-library.html"; DestDir: "{app}\licenses"; Flags: ignoreversion
@@ -50,12 +52,40 @@ Name: "{autodesktop}\DUMMY-rec"; Filename: "{app}\DUMMY-rec.exe"; Tasks: desktop
 #endif
 
 [Run]
-Filename: "{app}\DUMMY-rec.exe"; Description: "Launch DUMMY:rec"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\DUMMY-rec.exe"; Parameters: "{code:LaunchArgs}"; Description: "Launch DUMMY:rec"; Flags: postinstall nowait skipifsilent
+#ifndef SmokeTest
+Filename: "{app}\DUMMY-rec.exe"; Parameters: "{code:LaunchArgs}"; Flags: nowait runasoriginaluser; Check: IsAppUpdate
+#endif
 
 [Code]
 var
   RecordingPage: TInputQueryWizardPage;
-  DefaultFolder: String;
+  DefaultFolder, UpdateStage: String;
+  Upgrading, HandoffAccepted: Boolean;
+  OriginalExe, OriginalHash: String;
+
+function IsAppUpdate: Boolean;
+begin
+  Result := UpdateStage <> '';
+end;
+
+function LaunchArgs(Param: String): String;
+begin
+  Result := '';
+  if IsAppUpdate then Result := '--upgraded ' + UpdateStage
+  else if Upgrading then Result := '--upgraded';
+end;
+
+function InstallScope: String;
+begin
+  if IsAdminInstallMode then Result := 'machine' else Result := 'user';
+end;
+
+procedure SaveScope;
+begin
+  if not SaveStringToFile(ExpandConstant('{app}\DUMMY-rec.scope'), InstallScope, False) then
+    RaiseException('Could not save the update scope.');
+end;
 
 function CustomRecordingFolder: String;
 begin
@@ -79,6 +109,7 @@ var
   Browse: TNewButton;
   Help: String;
 begin
+  UpdateStage := ExpandConstant('{param:DUMMYUPDATE|}');
   if IsAdminInstallMode then
     DefaultFolder := '%LOCALAPPDATA%\DUMMY-rec\Recordings'
   else
@@ -91,7 +122,7 @@ begin
   RecordingPage.Add('&Default folder:', False);
   RecordingPage.Values[0] := GetPreviousData('Recordings', '');
 #ifdef SmokeTest
-  RecordingPage.Values[0] := ExpandConstant('{param:RECORDINGS|}');
+  if not IsAppUpdate then RecordingPage.Values[0] := ExpandConstant('{param:RECORDINGS|}');
 #endif
   if RecordingPage.Values[0] = '' then RecordingPage.Values[0] := DefaultFolder;
 #ifdef SmokeTest
@@ -130,6 +161,38 @@ function CreateFile(Name: String; Access, Share: Cardinal; Security: NativeInt;
 function CloseHandle(Handle: NativeInt): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
 
+function OpenReadyEvent(Access: Cardinal; Inherit: Boolean; Name: String): NativeInt;
+  external 'OpenEventW@kernel32.dll stdcall';
+function SignalReadyEvent(Handle: NativeInt): Boolean;
+  external 'SetEvent@kernel32.dll stdcall';
+
+function WaitForAcceptance(Handle: NativeInt; Milliseconds: Cardinal): Cardinal;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+
+function ReadyToUpgrade(AppDir: String): Boolean;
+var
+  Scope: AnsiString;
+  Event, Accepted: NativeInt;
+  I: Integer;
+begin
+  Result := False;
+  if not WizardSilent or (Length(UpdateStage) <> 46) or
+    (Copy(UpdateStage, 1, 14) <> '.dummy-update-') then exit;
+  for I := 15 to 46 do
+    if Pos(Copy(UpdateStage, I, 1), '0123456789abcdef') = 0 then exit;
+  if not LoadStringFromFile(AppDir + '\DUMMY-rec.scope', Scope) or
+     (String(Scope) <> InstallScope) then exit;
+  Event := OpenReadyEvent(2, False, 'Local\DUMMY-rec-ready-' + UpdateStage);
+  if Event = 0 then exit;
+  Accepted := OpenReadyEvent($00100000, False, 'Local\DUMMY-rec-ready-accept-' + UpdateStage);
+  if Accepted <> 0 then begin
+    if SignalReadyEvent(Event) then
+      Result := WaitForAcceptance(Accepted, 15000) = 0;
+    CloseHandle(Accepted);
+  end;
+  CloseHandle(Event);
+end;
+
 function ValidRecordingFolder(Folder: String): Boolean;
 var
   I: Integer;
@@ -148,8 +211,9 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  AppDir, Exe, Folder: String;
+  AppDir, Exe, Folder, OldVersion: String;
   Handle: NativeInt;
+  Retries: Integer;
 begin
   Result := '';
   Folder := CustomRecordingFolder;
@@ -167,12 +231,38 @@ begin
     if Result <> '' then exit;
   end;
   Exe := AppDir + '\DUMMY-rec.exe';
+  if IsAppUpdate and not FileExists(Exe) then begin
+    Result := 'The installed recorder could not be found.';
+    exit;
+  end;
   if FileExists(Exe) then begin
     if not FileExists(AppDir + '\DUMMY-rec.install') then begin
       Result := 'A portable copy already exists here. Choose a different folder.';
       exit;
     end;
-    Handle := CreateFile(Exe, $40000000, 7, 0, 3, 0, 0);
+    Upgrading := GetVersionNumbersString(Exe, OldVersion) and (OldVersion <> '{#AppVersion}.0');
+    Retries := 0;
+    if IsAppUpdate then begin
+      OriginalExe := Exe;
+      OriginalHash := GetSHA256OfFile(Exe);
+      if not ReadyToUpgrade(AppDir) then begin
+        Result := 'Cannot confirm the running recorder or installation scope.';
+        exit;
+      end;
+      { Only the requesting app closes itself. Never terminate a recorder. }
+      HandoffAccepted := True;
+#ifdef SmokeTest
+      Retries := 10;
+#else
+      Retries := 300;
+#endif
+    end;
+    repeat
+      Handle := CreateFile(Exe, $40000000, 7, 0, 3, 0, 0);
+      if (Handle <> -1) or (Retries = 0) then break;
+      Sleep(100);
+      Retries := Retries - 1;
+    until False;
     if Handle = -1 then
       Result := 'Cannot update this copy. Finish recording and exporting, close DUMMY:rec, then retry.'
     else
@@ -289,6 +379,28 @@ end;
 procedure CurStepChanged(Step: TSetupStep);
 begin
   if Step = ssPostInstall then UpdatePath(WizardIsTaskSelected('addpath'));
+  if Step = ssDone then HandoffAccepted := False;
+end;
+
+{ Recover only a confirmed handoff that failed, and only the unchanged
+  original image. Never start an unknown or partially replaced file. }
+procedure DeinitializeSetup;
+var
+  ResultCode: Integer;
+begin
+  if not HandoffAccepted then exit;
+  try
+    if not FileExists(OriginalExe) or (GetSHA256OfFile(OriginalExe) <> OriginalHash) then exit;
+#ifdef SmokeTest
+    SaveStringToFile(ExpandConstant('{src}\recovery-requested.txt'), UpdateStage, False);
+#else
+    if not ExecAsOriginalUser(OriginalExe, '--setup-failed ' + UpdateStage,
+        ExtractFileDir(OriginalExe), SW_SHOWNORMAL, ewNoWait, ResultCode) then
+      Log('Could not reopen the previous recorder: ' + IntToStr(ResultCode));
+#endif
+  except
+    Log('Could not verify the previous recorder: ' + GetExceptionMessage);
+  end;
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);

@@ -9,6 +9,24 @@ fn main() {
     println!("cargo:rerun-if-env-changed=RC");
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let version = env!("CARGO_PKG_VERSION");
+    // Include only the user-facing bullets for this version, never upgrade instructions.
+    println!("cargo:rerun-if-changed=docs/releases");
+    let notes = match fs::read_to_string(format!("docs/releases/v{version}.md")) {
+        Ok(text) => text
+            .lines()
+            .take_while(|line| !line.starts_with("## "))
+            .filter_map(|line| line.strip_prefix("- "))
+            .map(|line| line.replace("**", "").replace('`', ""))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => panic!("Cannot read release notes: {e}"),
+    };
+    println!("cargo:rerun-if-env-changed=DUMMY_REC_RELEASE_BUILD");
+    if env::var_os("DUMMY_REC_RELEASE_BUILD").is_some() && notes.trim().is_empty() {
+        panic!("Release v{version} requires highlights in docs/releases/v{version}.md");
+    }
+    fs::write(out_dir.join("whats-new.txt"), notes).unwrap();
     let numbers = [
         env!("CARGO_PKG_VERSION_MAJOR"),
         env!("CARGO_PKG_VERSION_MINOR"),

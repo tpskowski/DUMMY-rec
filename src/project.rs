@@ -124,6 +124,8 @@ pub struct Settings {
     pub cleanup_reminders: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen_version: Option<String>,
     #[serde(default)]
     pub theme: crate::theme::Theme,
     #[serde(default)]
@@ -150,6 +152,7 @@ impl Default for Settings {
             auto_updates: true,
             cleanup_reminders: true,
             skipped_version: None,
+            last_seen_version: None,
             show_mark: false,
             folder: PathBuf::from("Recordings"),
             media_action: MediaAction::Off,

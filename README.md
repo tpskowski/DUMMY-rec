@@ -56,15 +56,19 @@ DUMMY:rec checks Windows media metadata about once a second, so cuts can be late
 
 ## Updates and privacy
 
-At startup, DUMMY:rec checks [GitHub Releases](https://github.com/tpskowski/DUMMY-rec/releases) at most once every 24 hours. Disable this in **Settings** or check manually under **? → Check for updates**. A dot beside **?** means a newer stable version is available.
+At startup, DUMMY:rec checks [GitHub Releases](https://github.com/tpskowski/DUMMY-rec/releases) at most once every 24 hours. Disable this in **Settings** or check manually under **? → Check for updates**. When a newer stable version is available, the update dialog opens as soon as the recorder is idle. Choose **REMIND ME LATER** to dismiss it for this session or **SKIP VERSION** to ignore this release. The dot beside **?** reopens a dismissed offer.
 
-For installed copies, choose **View on GitHub**, finish exports, close the app and run the new setup in the same folder. For portable copies, **Download & Restart** verifies the EXE against its SHA-256 checksum and waits for an idle recorder. If a recording starts during download, choose **Restart now** after export. Read-only installs require manual replacement. Keep the filename `DUMMY-rec.exe`.
+Choose **UPDATE NOW** to download and verify the update. Installed copies run setup in the same folder for the same users. Approve the Windows permission prompt if asked. Portable copies replace the EXE and retain a backup until the new version opens. If you start recording during the download, choose **RESTART NOW** after export.
+
+**Upgrading from 1.0 or earlier?** Installed copies need one manual update. Finish exports, close the app and run the [latest installer](https://github.com/tpskowski/DUMMY-rec/releases/latest/download/DUMMY-rec-Setup.exe) with the same folder and user option. Portable users can choose **Download & Restart**. If the folder is read-only, close the app and replace only `DUMMY-rec.exe` manually.
+
+After an upgrade, **What's new** shows the highlights offline. Click **GOT IT** to acknowledge them for your profile. Closing the app without acknowledging them keeps them for the next launch.
 
 GitHub receives normal HTTPS requests. DUMMY:rec sends no telemetry, tokens, recordings, or settings. Release metadata is cached locally. The checksum detects corruption. Both files come from the same release and the EXE is currently unsigned.
 
 ## Development
 
-See the [proposed v1.0 plan](docs/v1-plan.md). Each pull request to `main` must increase the `dummy-rec` version in both `Cargo.toml` and `Cargo.lock`. Choose a stable `MAJOR.MINOR.PATCH` with an unused `vMAJOR.MINOR.PATCH` tag. The **Release version** check runs before merge. Pushing the matching tag after merge creates a draft release.
+See the [proposed v1.0 plan](docs/v1-plan.md). Each pull request to `main` must increase the `dummy-rec` version in both `Cargo.toml` and `Cargo.lock`. Choose a stable `MAJOR.MINOR.PATCH` with an unused `vMAJOR.MINOR.PATCH` tag. The **Release version** check runs before merge. For a release PR, include bullet points in `docs/releases/vMAJOR.MINOR.PATCH.md` before the first `##` heading. Merging these notes into `main` triggers a draft release. Review and publish the draft to make the update available.
 
 See the [recording checks](docs/recording-tests.md) and [upgrade test](docs/upgrade-test.md) for release verification. The Rust app uses egui and Windows WASAPI. Run the build from the project root with stable Rust, rustfmt, and Clippy.
 

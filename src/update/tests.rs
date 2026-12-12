@@ -132,13 +132,19 @@ fn mock_github_download_enforces_content_length_asset_and_checksum() {
     r.assets[0].size = data.len();
     r.assets[1].size = sum.len();
     let run = |selected: &Release, current: Option<Release>, body: &[u8]| {
-        obtain(selected, &AtomicUsize::new(0), current, |url, _, _| {
-            Ok(Some(if url.ends_with(SUM) {
-                sum.as_bytes().to_vec()
-            } else {
-                body.to_owned()
-            }))
-        })
+        obtain(
+            selected,
+            &AtomicUsize::new(0),
+            Package::Portable,
+            current,
+            |url, _, _| {
+                Ok(Some(if url.ends_with(SUM) {
+                    sum.as_bytes().to_vec()
+                } else {
+                    body.to_owned()
+                }))
+            },
+        )
     };
     assert_eq!(run(&r, Some(r.clone()), data).unwrap().0, data);
     assert!(run(&r, None, data).is_err());
@@ -158,7 +164,7 @@ fn mock_github_download_enforces_content_length_asset_and_checksum() {
         format!("{sum}{sum}"),
         "0000  DUMMY-rec.exe".into(),
     ] {
-        assert!(checksum(bad.as_bytes()).is_err());
+        assert!(checksum(bad.as_bytes(), EXE).is_err());
     }
 }
 
@@ -183,4 +189,48 @@ fn legacy_preferences_survive_update_settings_roundtrip() {
     after.as_object_mut().unwrap().remove("auto_updates");
     after.as_object_mut().unwrap().remove("skipped_version");
     assert_eq!(json, after);
+}
+
+#[test]
+fn installed_download_requires_matching_setup_pair_and_fresh_metadata() {
+    let bytes = b"installer";
+    let hash = sha256(bytes).unwrap();
+    let sum = format!("{hash}  {SETUP}\r\n");
+    let mut r = release("v99.0.0");
+    let run = |shown: &Release, fresh: Release| {
+        obtain(
+            shown,
+            &AtomicUsize::new(0),
+            Package::Installer,
+            Some(fresh),
+            |url, _, _| {
+                Ok(Some(if url.ends_with(SETUP_SUM) {
+                    sum.as_bytes().to_vec()
+                } else {
+                    assert!(url.ends_with(SETUP));
+                    bytes.to_vec()
+                }))
+            },
+        )
+    };
+    assert!(run(&r, r.clone()).is_err());
+    for (name, size) in [(SETUP, bytes.len()), (SETUP_SUM, sum.len())] {
+        r.assets.push(Asset {
+            id: r.assets.len() as u64 + 100,
+            name: name.into(),
+            browser_download_url: format!("{REPO}/releases/download/{}/{name}", r.tag_name),
+            size,
+            state: "uploaded".into(),
+            digest: None,
+        });
+    }
+    assert_eq!(run(&r, r.clone()).unwrap(), (bytes.to_vec(), hash));
+    assert!(checksum(sum.as_bytes(), EXE).is_err());
+    let mut changed = r.clone();
+    changed.assets[2].id += 1;
+    assert!(run(&r, changed).is_err());
+    r.assets[2].digest = Some("sha256:bad".into());
+    assert!(run(&r, r.clone()).is_err());
+    r.assets.push(r.assets[3].clone());
+    assert!(r.asset(SETUP_SUM, 1024).is_err());
 }

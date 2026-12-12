@@ -2,7 +2,15 @@
 
 Run this on a disposable Windows 11 x64 installation. The live test needs public releases and separate approval to publish. For routine development, run `.\build.ps1` with the offline fixtures in `src/update/`. They use local files and simulated responses.
 
-## Prepare the channel
+## 1.1 and later
+
+1. On a clean profile, confirm onboarding opens without update highlights. Upgrade an existing 1.0 installation manually to 1.1 with the same folder and scope. Try both choices for launching after setup. On the first launch offline, verify the highlights appear without installation instructions. Close the app and check that the highlights return. Choose **GOT IT** and confirm that the next launch skips them.
+2. For the next release, test **UPDATE NOW** from 1.1 with both user scopes and the portable EXE. Verify the matching download, progress, restart, saved settings, shortcuts, PATH and recording hashes. Start a recording during download and check that the app waits for **RESTART NOW** after export. Repeat with recovery and cleanup in progress.
+3. Cancel the all-users permission prompt. Check that the original recorder stays usable. Retry and approve. Confirm setup reopens the app as the original user and cleans up its temporary download. Check for a single launch and the new version's highlights. Verify that a mismatched checksum prevents setup.
+4. Check that a startup update offer waits for an idle recorder. Dismiss it for the session, reopen it from the indicator, and test skipping the version. Leave the setup prompt unanswered for 90 seconds. Verify that the recorder becomes usable again and the expired installer cannot proceed.
+5. Hold the original executable open in another instance during setup. Confirm setup leaves that instance alone and reopens the unchanged recorder with a failure notice. Close both copies before retrying.
+
+## Prepare the 1.0 channel
 
 1. Build the reviewed `v0.9.0` commit. Check that About and the EXE's file and product versions show `0.9.0`. Check the draft assets against the SHA-256 file.
 2. **Publish v0.9.0 as a regular GitHub release.** Drafts and GitHub prereleases are excluded from the normal [latest release endpoint](https://docs.github.com/en/rest/releases/releases#get-the-latest-release). Check the [repository API](https://api.github.com/repos/tpskowski/DUMMY-rec/releases/latest) returns the expected tag.
