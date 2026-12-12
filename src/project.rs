@@ -1,3 +1,4 @@
+pub(crate) mod library;
 use crate::{
     export::{ExportFile, Format},
     session::{self, RATE, Status},
@@ -119,6 +120,8 @@ fn checks_enabled() -> bool {
 pub struct Settings {
     #[serde(default = "checks_enabled")]
     pub auto_updates: bool,
+    #[serde(default = "checks_enabled")]
+    pub cleanup_reminders: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped_version: Option<String>,
     #[serde(default)]
@@ -145,6 +148,7 @@ impl Default for Settings {
         Self {
             theme: Default::default(),
             auto_updates: true,
+            cleanup_reminders: true,
             skipped_version: None,
             show_mark: false,
             folder: PathBuf::from("Recordings"),
@@ -286,6 +290,7 @@ impl Clock {
 }
 
 pub struct Live {
+    pub directory: OnceLock<PathBuf>,
     split: bool,
     media: Mutex<MediaBaseline>,
     pub flags: session::History,
@@ -317,6 +322,7 @@ impl Live {
         let (events, rx) = mpsc::sync_channel(256);
         (
             Arc::new(Self {
+                directory: OnceLock::new(),
                 media: Mutex::new(MediaBaseline {
                     identity: None,
                     can_name_start: options.media_source().is_some(),
@@ -484,7 +490,38 @@ struct Manifest {
     options: Settings,
     frames: u64,
     complete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    published: Option<Published>,
 }
+
+// Committed with the completion flag. The recovery journal can be truncated
+// and is never authoritative for deleting exported files.
+#[derive(Serialize, Deserialize)]
+struct Published {
+    child: Option<String>,
+    tracks: Vec<Output>,
+    mixes: Vec<Output>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Output {
+    name: String,
+    bytes: u64,
+    modified: u64,
+}
+
+impl Output {
+    fn record(path: &Path) -> io::Result<Self> {
+        use std::os::windows::fs::MetadataExt;
+        let meta = fs::metadata(path)?;
+        Ok(Self {
+            name: path.file_name().unwrap().to_string_lossy().into_owned(),
+            bytes: meta.len(),
+            modified: meta.last_write_time(),
+        })
+    }
+}
+
 fn lock(dir: &Path) -> io::Result<File> {
     let file = File::options()
         .read(true)
@@ -532,7 +569,7 @@ impl Recording {
             if self.recovery.is_some() {
                 format!("Recovery failed in {} ({e})", self.dir.display())
             } else {
-                session_error(&self.dir, self.manifest.frames, e)
+                session_error(&self.dir, self.manifest.frames, "export", e)
             }
         })
     }
@@ -551,7 +588,7 @@ pub fn record(
         windows::free_space,
     )
 }
-type Backend = fn(&mut session::Capture, Source) -> Result<(), String>;
+pub(crate) type Backend = fn(&mut session::Capture, Source) -> Result<(), String>;
 #[cfg(test)]
 fn run(
     options: Settings,
@@ -584,11 +621,13 @@ pub(crate) fn capture(
         options,
         frames: 0,
         complete: false,
+        published: None,
     };
     let mut journal_created = false;
     let result = (|| -> io::Result<()> {
         check_space(space(&dir)?)?;
         atomic_json(&dir.join("session.json"), &manifest)?;
+        let _ = live.directory.set(dir.clone());
         let mut log = File::create_new(dir.join("events.jsonl"))?;
         journal_created = true;
         let epoch = Instant::now();
@@ -739,7 +778,7 @@ pub(crate) fn capture(
         discard_session(&dir, _guard, manifest.spans.len(), journal_created)?;
         return Ok(None);
     }
-    result.map_err(|e| session_error(&dir, manifest.frames, e))?;
+    result.map_err(|e| session_error(&dir, manifest.frames, "capture", e))?;
     Ok(Some(Recording {
         dir,
         manifest,
@@ -791,12 +830,12 @@ fn discard_session(
     }
 }
 
-fn session_error(dir: &Path, frames: u64, e: io::Error) -> String {
+fn session_error(dir: &Path, frames: u64, stage: &str, e: io::Error) -> String {
     if let Ok(mut log) = File::options().append(true).open(dir.join("events.jsonl")) {
         let _ = writeln!(
             log,
             "{}",
-            serde_json::json!({"event":"failure","error":e.to_string(),"frame":frames})
+            serde_json::json!({"event":"failure","stage":stage,"error":e.to_string(),"frame":frames})
         );
     }
     format!("{e}\nSession folder: {}", dir.display())
@@ -825,10 +864,11 @@ pub fn pending(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+const PREFIXES: [&str; 3] = ["DUMMY-rec-", "DUMMY-REC-", "AbNaW-"];
+
 pub fn scan_recovery(root: &Path, mut candidates: Vec<PathBuf>) -> RecoveryList {
     if let Ok(entries) = fs::read_dir(root) {
         for item in entries.flatten() {
-            const PREFIXES: [&str; 3] = ["DUMMY-rec-", "DUMMY-REC-", "AbNaW-"];
             let name = item.file_name();
             if PREFIXES
                 .iter()
@@ -879,7 +919,7 @@ pub fn scan_recovery(root: &Path, mut candidates: Vec<PathBuf>) -> RecoveryList 
 
 fn load_manifest(dir: &Path) -> io::Result<Manifest> {
     let file = File::open(dir.join("session.json"))?;
-    let m: Manifest = serde_json::from_reader(file.take(1024 * 1024))?;
+    let m: Manifest = serde_json::from_reader(file.take(16 * 1024 * 1024))?;
     if !m.spans.is_empty()
         && (m.spans.len() != m.options.tracks.len()
             || m.spans
@@ -1002,6 +1042,24 @@ impl Drop for Scratch {
     }
 }
 
+fn track_stem(i: usize, track: &Track) -> String {
+    let label: String = track
+        .label
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '-' || *c == ' ')
+        .take(48)
+        .collect();
+    format!("{:02}-{}", i + 1, label.trim())
+}
+
+fn split_stem(index: usize, title: &str) -> String {
+    if title.is_empty() {
+        format!("mix-{:03}", index + 1)
+    } else {
+        format!("{:03} - {title}", index + 1)
+    }
+}
+
 fn finish(dir: &Path, m: &mut Manifest, approved: Option<&MissingTracks>) -> io::Result<Saved> {
     let recovery = approved.is_some();
     let mut silent = vec![false; m.options.tracks.len()];
@@ -1106,24 +1164,28 @@ fn finish(dir: &Path, m: &mut Manifest, approved: Option<&MissingTracks>) -> io:
     output.get_ref().file.sync_all()?;
     drop(output);
     drop(readers);
+    let mut published = Published {
+        child: recovery.then(|| dest.file_name().unwrap().to_string_lossy().into_owned()),
+        tracks: Vec::new(),
+        mixes: Vec::new(),
+    };
     let encode = |input: &Path, stem: &str, format: Format| -> io::Result<PathBuf> {
         check_space(windows::free_space(&dest)?)?;
         let path = dest.join(format!("{stem}.{}", format.ext()));
         crate::export::publish(input, &path, |pcm, file| {
             format.write(pcm, ExportFile::new(file, &dest), m.options.kbps)
         })?;
+        #[cfg(test)]
+        if tests::EXIT_AFTER_TRACK.get() {
+            // Simulate process loss without running any file or lock destructors.
+            std::process::exit(73);
+        }
         Ok(path)
     };
     if m.options.keep {
         for (i, track) in m.options.tracks.iter().enumerate() {
             let original = raw(dir, i);
-            let label: String = track
-                .label
-                .chars()
-                .filter(|c| c.is_alphanumeric() || *c == '-' || *c == ' ')
-                .take(48)
-                .collect();
-            let stem = format!("{:02}-{}", i + 1, label.trim());
+            let stem = track_stem(i, track);
             let start = m.spans.get(i).map_or(0, |span| span.start).min(m.frames);
             let cutoff = m
                 .spans
@@ -1136,7 +1198,8 @@ fn finish(dir: &Path, m: &mut Manifest, approved: Option<&MissingTracks>) -> io:
                 && cutoff == m.frames
                 && fs::metadata(&original)?.len() == m.frames * 4
             {
-                encode(&original, &stem, m.options.track_format)?;
+                let path = encode(&original, &stem, m.options.track_format)?;
+                published.tracks.push(Output::record(&path)?);
             } else {
                 check_space(windows::free_space(&dest)?.saturating_sub(m.frames * 4))?;
                 let (scratch, file) = Scratch::create(dest.join("aligned.pcm"))?;
@@ -1156,24 +1219,23 @@ fn finish(dir: &Path, m: &mut Manifest, approved: Option<&MissingTracks>) -> io:
                 check_space(windows::free_space(&dest)?.saturating_sub(m.frames * 4 - end))?;
                 copy.file.set_len(m.frames * 4)?;
                 drop(copy);
-                encode(&scratch.0, &stem, m.options.track_format)?;
+                let path = encode(&scratch.0, &stem, m.options.track_format)?;
+                published.tracks.push(Output::record(&path)?);
                 scratch.remove()?;
             }
         }
     }
     let path = if points.len() == 2 && points[&0].is_empty() {
-        encode(&mix.0, "mix", m.options.mix_format)?
+        let path = encode(&mix.0, "mix", m.options.mix_format)?;
+        published.mixes.push(Output::record(&path)?);
+        path
     } else {
         let format = m.options.mix_format;
         let mut saved = dest.clone();
         for (index, ((&start, title), &end)) in points.iter().zip(points.keys().skip(1)).enumerate()
         {
             check_space(windows::free_space(&dest)?)?;
-            let stem = if title.is_empty() {
-                format!("mix-{:03}", index + 1)
-            } else {
-                format!("{:03} - {title}", index + 1)
-            };
+            let stem = split_stem(index, title);
             let path = dest.join(format!("{stem}.{}", format.ext()));
             crate::export::publish(&mix.0, &path, |pcm, file| {
                 format.write_frames(
@@ -1183,12 +1245,14 @@ fn finish(dir: &Path, m: &mut Manifest, approved: Option<&MissingTracks>) -> io:
                     start..end,
                 )
             })?;
+            published.mixes.push(Output::record(&path)?);
             if points.len() == 2 {
                 saved = path;
             }
         }
         saved
     };
+    m.published = Some(published);
     m.complete = true;
     atomic_json(&dir.join("session.json"), m)?;
     // Once committed, a cleanup issue is a warning, not a failed export.

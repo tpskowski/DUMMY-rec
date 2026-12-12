@@ -1,5 +1,7 @@
 use super::*;
-use crate::session::tests::{Temp, decode, signal};
+use crate::session::tests::{
+    Temp, assert_stereo, decode, decode_interleaved, signal, stereo, wait_for_stop, wait_frames,
+};
 
 fn options(temp: &Temp) -> Settings {
     Settings {
@@ -9,12 +11,12 @@ fn options(temp: &Temp) -> Settings {
 }
 
 #[test]
-fn lossless_and_opus_partial_frame_roundtrip() {
+fn stereo_partial_frame_roundtrip() {
     let temp = Temp::new();
     let path = temp.0.join("source");
-    let pcm = signal(12137, 2);
+    let pcm = stereo(12137);
     fs::write(&path, &pcm).unwrap();
-    for format in [Format::Flac, Format::Wav, Format::Opus] {
+    for format in [Format::Flac, Format::Wav, Format::Opus, Format::Mp3] {
         let dest = temp.0.join(format!("test.{}", format.ext()));
         format
             .write(
@@ -35,15 +37,18 @@ fn lossless_and_opus_partial_frame_roundtrip() {
                 decoded.extend_from_slice(trim.keep(&packet, &block[..n * 2]));
             }
             assert_eq!(decoded.len(), 12137 * 2);
-            assert!(decoded[2000..].iter().any(|s| s.abs() > 0.25));
+            assert_stereo(&decoded[4000..22000]);
         } else {
-            let samples = decode(&dest, 2);
-            assert_eq!(samples.len(), 12137);
-            for (sample, frame) in samples.iter().zip(pcm.as_chunks::<4>().0) {
-                assert_eq!(
-                    (sample * 32768.).round() as i16,
-                    i16::from_le_bytes([frame[0], frame[1]])
-                );
+            let samples = decode_interleaved(&dest, 2);
+            if format == Format::Mp3 {
+                assert_eq!(samples.len() % 2, 0);
+                assert!((12137..=12137 + 3 * 1152).contains(&(samples.len() / 2)));
+                assert_stereo(&samples[4000..22000]);
+            } else {
+                assert_eq!(samples.len(), 12137 * 2);
+                for (sample, bytes) in samples.iter().zip(pcm.as_chunks::<2>().0) {
+                    assert_eq!((sample * 32768.).round() as i16, i16::from_le_bytes(*bytes));
+                }
             }
         }
     }
@@ -86,6 +91,7 @@ fn recovery_locks_and_pads_uneven_files_without_overwriting() {
         options: settings,
         frames: 15000,
         complete: false,
+        published: None,
     };
     atomic_json(&dir.join("session.json"), &manifest).unwrap();
     let mut short = signal(4800, 2);
@@ -225,6 +231,7 @@ fn full_scale_stereo_mix_preserves_channels_and_headroom() {
         options: settings,
         frames: 2,
         complete: false,
+        published: None,
     };
     let mix = finish(&dir, &mut manifest, None).unwrap().path;
     assert_eq!(
@@ -265,9 +272,7 @@ fn retry_after_unavailable_device_and_discord_restart() {
                         s.status.stop.store(true, Relaxed);
                     }
                     if second {
-                        while !s.status.stop.load(Relaxed) {
-                            thread::yield_now();
-                        }
+                        wait_for_stop(&s.status);
                     }
                     Ok(())
                 },
@@ -300,7 +305,19 @@ fn missing_discord_is_silent_and_mic_gain_mute_are_sampled() {
         |s, key| {
             s.started("Test".into(), 2);
             if key == Source::Discord {
-                return windows::retry(s, |_| Ok(()), thread::yield_now);
+                let start = Instant::now();
+                return windows::retry(
+                    s,
+                    |source| {
+                        assert!(
+                            start.elapsed() < Duration::from_secs(10),
+                            "Discord still retrying at {} frames",
+                            source.status.frames.load(Relaxed)
+                        );
+                        Ok(())
+                    },
+                    || thread::sleep(Duration::from_millis(1)),
+                );
             }
             s.status.connections.fetch_add(1, Relaxed);
             s.packet(Some(0), false, &signal(24000, 2));
@@ -354,20 +371,13 @@ fn discard_after_writer_failure_removes_session() {
             |s, _| {
                 s.started("fixture".into(), 2);
                 s.packet(Some(0), false, &signal(480, 2));
-                let start = Instant::now();
-                while !s.status.stopping() && start.elapsed() < Duration::from_secs(5) {
-                    thread::sleep(Duration::from_millis(2));
-                }
+                wait_for_stop(&s.status);
                 Err("simulated device failure while draining".into())
             },
             |_| Ok(u64::MAX),
         )
     });
-    let start = Instant::now();
-    while live.statuses()[0].frames.load(Relaxed) == 0 {
-        assert!(start.elapsed() < Duration::from_secs(5));
-        thread::sleep(Duration::from_millis(2));
-    }
+    wait_frames(&live.statuses()[0], 480);
     live.discard();
     assert!(worker.join().unwrap().unwrap().is_none());
     assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 0);
@@ -424,9 +434,7 @@ fn source_failure_stops_peers_retains_pcm() {
                 return Err("activation failed".into());
             }
             fake(s, key)?;
-            while !s.status.stop.load(Relaxed) {
-                thread::yield_now();
-            }
+            wait_for_stop(&s.status);
             Ok(())
         },
         |_| Ok(u64::MAX),
@@ -451,10 +459,7 @@ fn live_checkpoint_pause_marker_and_exclusive_recovery() {
             rx,
             |s, key| {
                 fake(s, key)?;
-                let start = Instant::now();
-                while !s.status.stop.load(Relaxed) && start.elapsed() < Duration::from_secs(8) {
-                    thread::sleep(Duration::from_millis(5));
-                }
+                wait_for_stop(&s.status);
                 Ok(())
             },
             |_| Ok(u64::MAX),
@@ -470,7 +475,12 @@ fn live_checkpoint_pause_marker_and_exclusive_recovery() {
         {
             break dir;
         }
-        assert!(start.elapsed() < Duration::from_secs(6));
+        assert!(
+            start.elapsed() < Duration::from_secs(6),
+            "no checkpoint, frames={}, job finished={}",
+            live.clock.frames(),
+            job.is_finished()
+        );
         thread::sleep(Duration::from_millis(100));
     };
     assert!(pending(&temp.0).is_empty());
@@ -557,6 +567,7 @@ fn split_wav_preserves_every_frame_and_ignores_manual_or_invalid_cuts() {
         options: cfg,
         frames: 24001,
         complete: false,
+        published: None,
     };
     assert_eq!(
         boundaries(dir, &m).unwrap().into_keys().collect::<Vec<_>>(),
@@ -609,6 +620,7 @@ fn split_recovery_keeps_audio_when_journal_ends_mid_utf8() {
             options: cfg,
             frames: 9600,
             complete: false,
+            published: None,
         },
     )
     .unwrap();
@@ -640,6 +652,7 @@ fn recover_split_mp3_and_decode_both_parts() {
             options: cfg,
             frames: 0,
             complete: false,
+            published: None,
         },
     )
     .unwrap();
@@ -704,6 +717,7 @@ fn split_titles_follow_the_new_segment_and_survive_recovery() {
             options: cfg,
             frames: 0,
             complete: false,
+            published: None,
         },
     )
     .unwrap();
@@ -766,22 +780,13 @@ fn changing_sources_preserves_audio_timing_and_mix_gain() {
                     .skipped;
                 let stamp = (s.status.added * 10_000_000).div_ceil(RATE) + skipped;
                 s.packet(Some(stamp), false, &packet);
-                let start = Instant::now();
-                while !s.status.stopping() && start.elapsed() < Duration::from_secs(6) {
-                    thread::sleep(Duration::from_millis(2));
-                }
+                wait_for_stop(&s.status);
                 Ok(())
             },
             |_| Ok(u64::MAX),
         )
     });
-    let wait = |s: &Status| {
-        let start = Instant::now();
-        while s.frames.load(Relaxed) < s.added + 24000 {
-            assert!(start.elapsed() < Duration::from_secs(3));
-            thread::sleep(Duration::from_millis(5));
-        }
-    };
+    let wait = |s: &Status| wait_frames(s, s.added + 24000);
     let first = live.statuses()[0].clone();
     wait(&first);
     live.add(&discord).unwrap();
@@ -847,6 +852,7 @@ fn recovery_uses_join_and_leave_frames_for_repeated_sources() {
         options: cfg,
         frames: 8,
         complete: false,
+        published: None,
         spans: vec![
             Span {
                 start: 0,
@@ -886,7 +892,7 @@ fn changed_membership_rebases_media_without_relabeling_the_start() {
         let (live, rx) = Live::new(&cfg);
         if !initially_mixed {
             live.observe_media("Opening").unwrap();
-            assert_eq!(rx.recv().unwrap().1, "media_start");
+            assert_eq!(rx.try_recv().unwrap().1, "media_start");
             live.add(&mic).unwrap();
         }
         live.remove(&mic.source).unwrap();
@@ -919,6 +925,7 @@ fn failed_export_cleans_only_its_own_scratch_files() {
         options: cfg,
         frames: 24000,
         complete: false,
+        published: None,
         spans: vec![],
     };
     let data = signal(12000, 2);
@@ -945,6 +952,7 @@ fn recovery_scan_names_missing_tracks_and_keeps_prior_folder_retries() {
         options: pair(&temp),
         frames: 12000,
         complete: false,
+        published: None,
     };
     atomic_json(&dir.join("session.json"), &m).unwrap();
     let data = signal(12000, 2);
@@ -995,6 +1003,7 @@ fn partial_recovery_keeps_timing_levels_and_silent_stems() {
             spans,
             frames: 8,
             complete: false,
+            published: None,
         };
         atomic_json(&dir.join("session.json"), &m).unwrap();
         assert!(scan_recovery(&temp.0, vec![]).ready.is_empty());
@@ -1041,6 +1050,7 @@ fn partial_recovery_rechecks_approved_files_at_export() {
         spans: vec![],
         frames: 8,
         complete: false,
+        published: None,
     };
     atomic_json(&dir.join("session.json"), &m).unwrap();
     fs::write(raw(&dir, 0), 1000i16.to_le_bytes().repeat(16)).unwrap();
@@ -1056,4 +1066,115 @@ fn partial_recovery_rechecks_approved_files_at_export() {
         &fs::read(path).unwrap()[44..],
         1500i16.to_le_bytes().repeat(16)
     );
+}
+
+thread_local! {
+    pub(super) static EXIT_AFTER_TRACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[test]
+fn interrupted_background_export_recovers_all_tracks_and_markers() {
+    const ROOT: &str = "DUMMY_REC_TEST_EXPORT_ROOT";
+    if let Some(root) = std::env::var_os(ROOT) {
+        let mut cfg = Settings {
+            folder: root.into(),
+            mix_format: Format::Wav,
+            track_format: Format::Wav,
+            ..Default::default()
+        };
+        cfg.tracks.push(Track::new(Source::Discord, "Discord"));
+        let (live, events) = Live::new(&cfg);
+        live.clock.fixed_ticks.set(10_000_000).unwrap();
+        live.mark().unwrap();
+        let recording = capture(cfg, live, events, fake, |_| Ok(u64::MAX))
+            .unwrap()
+            .unwrap();
+        thread::spawn(move || {
+            EXIT_AFTER_TRACK.set(true);
+            recording.export().unwrap();
+        })
+        .join()
+        .unwrap();
+        panic!("export unexpectedly completed");
+    }
+
+    let temp = Temp::new();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "project::tests::interrupted_background_export_recovers_all_tracks_and_markers",
+        ])
+        .env(ROOT, &temp.0)
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert_eq!(status.code(), Some(73));
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(20) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "background export did not exit after first track, files: {:?}",
+                fs::read_dir(&temp.0).unwrap().collect::<Vec<_>>()
+            );
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let dirs = pending(&temp.0);
+    assert_eq!(dirs.len(), 1);
+    let dir = &dirs[0];
+    let first = dir.join("01-Default microphone.wav");
+    let journal = dir.join("events.jsonl");
+    let originals = [
+        first.clone(),
+        journal.clone(),
+        raw(dir, 0),
+        raw(dir, 1),
+        dir.join("mix.pcm"),
+    ]
+    .map(|path| {
+        let data = fs::read(&path).unwrap();
+        (path, data)
+    });
+    assert!(fs::read_to_string(journal).unwrap().lines().any(|line| {
+        let entry: serde_json::Value = serde_json::from_str(line).unwrap();
+        entry["event"] == "marker" && entry["frame"] == 48000
+    }));
+    assert!(!dir.join("mix.wav").exists());
+    let mix = recover(dir).unwrap();
+    assert_ne!(mix.parent().unwrap(), dir);
+    let mic = decode(&first, 2);
+    assert_eq!(
+        mic,
+        decode(&mix.with_file_name("01-Default microphone.wav"), 2)
+    );
+    let discord = decode(&mix.with_file_name("02-Discord.wav"), 2);
+    let combined = decode(&mix, 2);
+    assert_eq!(
+        (mic.len(), discord.len(), combined.len()),
+        (48000, 48000, 48000)
+    );
+    assert_eq!(mic[..12000], discord[36000..]);
+    assert!(mic[..12000].iter().any(|v| v.abs() > 0.3));
+    assert!(
+        mic[12000..]
+            .iter()
+            .chain(&discord[..36000])
+            .all(|&v| v == 0.)
+    );
+    for i in 0..48000 {
+        assert!((combined[i] - (mic[i] + discord[i]) * 0.5).abs() < 0.00004);
+    }
+    for (path, data) in originals {
+        assert!(
+            fs::read(&path).unwrap() == data,
+            "modified {}",
+            path.display()
+        );
+    }
+    assert!(pending(&temp.0).is_empty());
+    assert!(recover(dir).is_err());
 }

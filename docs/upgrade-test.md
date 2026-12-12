@@ -22,6 +22,8 @@ If Windows prevents both installation and rollback, close all app instances and 
 
 ## Installer upgrade
 
+On the final page, verify **Launch DUMMY:rec** is checked by default. Leave it checked and click **Finish**. Confirm setup exits and the installed app opens once. Close it before upgrading. On upgrade, uncheck the box and confirm **Finish** leaves the app closed. Silent installs should never launch the app.
+
 On a disposable VM, test each scope separately. Install v0.9.0 in a folder with spaces, verify only Start is checked by default, enable Desktop and PATH, choose a recording folder and check Start, Desktop and `where.exe DUMMY-rec` in a new terminal. For all users, check a second account has independent settings. Verify a pre-existing PATH entry survives uninstall.
 
 Save a recording and a favorite. Confirm setup refuses to replace the running app. Use **View on GitHub**, finish exports, exit and run v1.0.0 setup with the same scope and folder. Check the version in Installed apps, settings, recording hash and a single PATH entry. Uninstall and verify that only setup-created shortcuts and PATH entries disappear and user data remains.

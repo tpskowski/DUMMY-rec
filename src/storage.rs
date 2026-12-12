@@ -306,6 +306,48 @@ mod tests {
     }
 
     #[test]
+    fn legacy_settings_default_missing_fields_and_preserve_invalid_files() {
+        let tmp = Temp::new();
+        let path = tmp.0.join("settings.json");
+        let mut legacy = serde_json::to_value(Settings::default()).unwrap();
+        for key in [
+            "auto_updates",
+            "cleanup_reminders",
+            "theme",
+            "show_mark",
+            "onboarding_done",
+            "media_action",
+        ] {
+            legacy.as_object_mut().unwrap().remove(key);
+        }
+        legacy["media_markers"] = true.into();
+        fs::write(&path, legacy.to_string()).unwrap();
+        let (store, cfg) = Storage::load(&tmp.0, None, None).unwrap();
+        assert!(
+            cfg.auto_updates && cfg.cleanup_reminders && !cfg.show_mark && !cfg.onboarding_done
+        );
+        assert_eq!(cfg.theme, Settings::default().theme);
+        assert_eq!(cfg.media_action, crate::project::MediaAction::Mark);
+        store.save(&cfg).unwrap();
+        let (_, migrated) = Storage::load(&tmp.0, None, None).unwrap();
+        assert_eq!(migrated.media_action, cfg.media_action);
+        let mut duplicate = legacy.clone();
+        duplicate["tracks"]
+            .as_array_mut()
+            .unwrap()
+            .push(legacy["tracks"][0].clone());
+        let mut missing = legacy.clone();
+        missing.as_object_mut().unwrap().remove("folder");
+        legacy["kbps"] = 17.into();
+        for invalid in [duplicate, missing, legacy] {
+            let bytes = serde_json::to_vec(&invalid).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            assert!(Storage::load(&tmp.0, None, None).is_err());
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
     fn invalid_portable_config_survives() {
         let tmp = Temp::new();
         let path = tmp.0.join("settings.json");

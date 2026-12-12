@@ -49,6 +49,9 @@ Name: "{autoprograms}\DUMMY-rec"; Filename: "{app}\DUMMY-rec.exe"; Tasks: startm
 Name: "{autodesktop}\DUMMY-rec"; Filename: "{app}\DUMMY-rec.exe"; Tasks: desktopicon
 #endif
 
+[Run]
+Filename: "{app}\DUMMY-rec.exe"; Description: "Launch DUMMY:rec"; Flags: postinstall nowait skipifsilent
+
 [Code]
 var
   RecordingPage: TInputQueryWizardPage;

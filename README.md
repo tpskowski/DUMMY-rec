@@ -1,5 +1,3 @@
-<img src="assets/dummy-rec.svg" width="80" height="80" alt="DUMMY:rec plug">
-
 # DUMMY:rec
 
 ![DUMMY:rec recording Spotify, a microphone, and Discord with live waveforms and a mix equalizer](assets/dummy-rec-demo.gif)
@@ -26,6 +24,25 @@ Installed copies keep `settings.json` and the default `Recordings\` under `%LOCA
 
 **Full output** captures everything playing on that device. Adding the same app separately can double its audio. Record only with permission.
 
+## Browse recordings
+
+Click **RECORDINGS** beside **?** in Timeline or Compact. The separate window lists sessions in your current recording folder, newest first. Search by display name, source or local date (`YYYY-MM-DD`). Select a session to open its mix, split files or source tracks in your default player. **Show in Explorer** opens the session folder.
+
+- **Rename** saves a display name in `DUMMY-rec.name.json`. The original folder and audio filenames stay the same.
+- **ERROR** beside a recording name indicates a failed mix export. Select it to see the error and available recovery options.
+- **Recover** uses the existing recovery process for interrupted sessions. If a track is missing, review the partial recovery prompt in the main window.
+- **Delete recording** lists the folder and files before asking Windows to move them to the Recycle Bin. Deletion is disabled during recording and export, and for sessions with recovery data, missing files or unrecognized contents.
+
+The list refreshes after exports and folder changes. Use **Refresh** after changing files in Explorer.
+
+**Total Size** covers the sessions in the current recording folder. **Premix Size** counts separate source tracks eligible for cleanup. Both totals cover the entire list, even when searching.
+
+Choose **CLEANUP** to review the space you can reclaim. **DELETE permanently removes the eligible source tracks**, bypassing the Recycle Bin. Keep them if you plan to remix or edit individual sources. Cleanup preserves the mix, split mixes, original recovery PCM and unfinished recordings.
+
+Starting with 1.0.0, successful exports save the output folder, filenames, sizes and modification times in `session.json`. Cleanup skips a session if an output is missing or changed. It records each intentional removal separately. Older recordings without an output list remain available for playback, but the app disables cleanup and folder deletion for them.
+
+At startup, DUMMY:rec offers to clean up eligible source tracks last modified more than 14 days ago. If eligible tracks total more than 1 GB, the offer includes all of them, including newer tracks. **Clean up** permanently removes the tracks covered by the offer. **No** skips this time. **Don't show again** disables the prompt until you turn **Offer premix cleanup at startup** back on in Settings. Manual cleanup remains available.
+
 ## Files and settings
 
 - **Settings → Output settings** controls the folder and formats. Defaults are a 192 kbps MP3 mix and one 48 kHz stereo FLAC per source. WAV and Opus are also available.
@@ -49,7 +66,7 @@ GitHub receives normal HTTPS requests. DUMMY:rec sends no telemetry, tokens, rec
 
 See the [proposed v1.0 plan](docs/v1-plan.md). Each pull request to `main` must increase the `dummy-rec` version in both `Cargo.toml` and `Cargo.lock`. Choose a stable `MAJOR.MINOR.PATCH` with an unused `vMAJOR.MINOR.PATCH` tag. The **Release version** check runs before merge. Pushing the matching tag after merge creates a draft release.
 
-See the [upgrade test](docs/upgrade-test.md) for release verification. The Rust app uses egui and Windows WASAPI. Run the build from the project root with stable Rust, rustfmt, and Clippy.
+See the [recording checks](docs/recording-tests.md) and [upgrade test](docs/upgrade-test.md) for release verification. The Rust app uses egui and Windows WASAPI. Run the build from the project root with stable Rust, rustfmt, and Clippy.
 
 | Host | Command | Requirements |
 | --- | --- | --- |
@@ -69,6 +86,8 @@ sudo apt install build-essential gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
 rustup target add x86_64-pc-windows-gnu
 rustup component add rustfmt clippy
 ```
+
+<img src="assets/dummy-rec.svg" width="80" height="80" alt="DUMMY:rec plug">
 
 ## License
 

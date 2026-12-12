@@ -226,35 +226,44 @@ mod tests {
         assert!(item("Chrome".into(), true, "  ", "Guest").is_none());
     }
 
-    #[test]
-    #[ignore = "requires a Windows desktop with access to media sessions"]
-    fn windows_media_access() -> Result<()> {
+    fn desktop_sessions() -> Result<Vec<Item>> {
         // SAFETY: balance initialization on the test thread after dropping sessions.
         unsafe {
             RoInitialize(RO_INIT_MULTITHREADED)?;
         }
-        let result = (|| -> Result<()> {
+        let result = (|| -> Result<Vec<Item>> {
             let sessions = Manager::RequestAsync()?.join()?.GetSessions()?;
-            let count = sessions.Size()?;
-            let mut readable = 0;
-            let mut recognized = 0;
-            for i in 0..count {
+            let mut items = Vec::new();
+            for i in 0..sessions.Size()? {
                 if let Some(entry) = read(sessions.GetAt(i)?)? {
-                    readable += 1;
-                    if [Source::Spotify, Source::Chrome, Source::Firefox]
-                        .iter()
-                        .any(|s| matches_app(&entry.app, s))
-                    {
-                        recognized += 1;
-                    }
+                    items.push(entry);
                 }
             }
-            println!("{count} sessions, {readable} titled, {recognized} matched featured players");
-            Ok(())
+            Ok(items)
         })();
         unsafe {
             RoUninitialize();
         }
         result
+    }
+
+    #[test]
+    #[ignore = "requires a Windows desktop with access to media sessions"]
+    fn windows_media_access() -> Result<()> {
+        println!("{} titled sessions", desktop_sessions()?.len());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires Spotify playing the track named in DUMMY_REC_TEST_TITLE"]
+    fn windows_known_player() -> Result<()> {
+        let expected = std::env::var("DUMMY_REC_TEST_TITLE")
+            .expect("set DUMMY_REC_TEST_TITLE to the playing Spotify title");
+        let items = desktop_sessions()?;
+        let playing =
+            selected_item(&items, &Source::Spotify).expect("expected one playing Spotify session");
+        assert!(playing.playing);
+        assert_eq!(playing.identity.split('\0').next(), Some(expected.as_str()));
+        Ok(())
     }
 }
