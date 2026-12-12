@@ -22,6 +22,10 @@ fn main() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => panic!("Cannot read release notes: {e}"),
     };
+    println!("cargo:rerun-if-env-changed=DUMMY_REC_RELEASE_BUILD");
+    if env::var_os("DUMMY_REC_RELEASE_BUILD").is_some() && notes.trim().is_empty() {
+        panic!("Release v{version} requires highlights in docs/releases/v{version}.md");
+    }
     fs::write(out_dir.join("whats-new.txt"), notes).unwrap();
     let numbers = [
         env!("CARGO_PKG_VERSION_MAJOR"),

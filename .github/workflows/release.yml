@@ -48,6 +48,8 @@ jobs:
         run: python tools/notices.py --check
 
       - name: Check, test and build Windows x64
+        env:
+          DUMMY_REC_RELEASE_BUILD: '1'
         run: .\build.ps1
 
       - name: Package and smoke-test installer, generate checksums and include notices

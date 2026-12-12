@@ -73,21 +73,44 @@ try {
                 if (!(Test-Path -LiteralPath "$folder\$file")) { throw "Missing $file" }
             }
             if ((Get-Content -LiteralPath "$folder\DUMMY-rec.scope" -Raw) -cne 'user') { throw 'Incorrect upgrade scope' }
-            # Hold the old EXE against replacement until setup acknowledges the request.
-            $stage = ".dummy-update-$token"
-            $ready = [Threading.EventWaitHandle]::new($false, 'ManualReset', "Local\DUMMY-rec-ready-$stage")
-            $locked = [IO.File]::Open($fixture, 'Open', 'Read', 'Read')
-            try {
-                $upgrade = Start-Process -FilePath $test -ArgumentList "$options /DUMMYUPDATE=$stage" -WindowStyle Hidden -PassThru
-                if (!$ready.WaitOne(15000)) { throw 'Setup did not signal readiness' }
-                if ($upgrade.HasExited) { throw 'Setup did not wait for the recorder' }
-            } finally {
-                $locked.Dispose()
-                $ready.Dispose()
-                if ($upgrade) { $upgrade.WaitForExit() }
+            # Exercise the updater's real arguments. Never pass /TASKS or /RECORDINGS
+            # here: setup must restore both from the previous installation.
+            $recovery = Join-Path $scratch 'recovery-requested.txt'
+            foreach ($scenario in 'expired','locked','success') {
+                $stage = '.dummy-update-' + [guid]::NewGuid().ToString('N')
+                $arguments = "/SILENT /NORESTART /SUPPRESSMSGBOXES /CURRENTUSER /DIR=""$folder"" /DUMMYUPDATE=$stage"
+                $ready = [Threading.EventWaitHandle]::new($false, 'ManualReset', "Local\DUMMY-rec-ready-$stage")
+                $accepted = $null
+                if ($scenario -ne 'expired') {
+                    $accepted = [Threading.EventWaitHandle]::new($false, 'ManualReset', "Local\DUMMY-rec-ready-accept-$stage")
+                }
+                $locked = [IO.File]::Open($fixture, 'Open', 'Read', 'Read')
+                try {
+                    $upgrade = Start-Process -FilePath $test -ArgumentList $arguments -WindowStyle Hidden -PassThru
+                    if ($accepted) {
+                        if (!$ready.WaitOne(15000)) { throw 'Setup did not signal readiness' }
+                        if ($upgrade.HasExited) { throw 'Setup did not wait for the recorder' }
+                        [void]$accepted.Set()
+                    }
+                    if ($scenario -eq 'success') { $locked.Dispose() }
+                    if (!$upgrade.WaitForExit(30000)) { throw "Setup stalled during $scenario" }
+                } finally {
+                    $locked.Dispose()
+                    $ready.Dispose()
+                    if ($accepted) { $accepted.Dispose() }
+                }
+                if (($upgrade.ExitCode -eq 0) -ne ($scenario -eq 'success')) {
+                    throw "Unexpected setup result during $scenario ($($upgrade.ExitCode))"
+                }
+                if ($scenario -eq 'locked') {
+                    if ((Get-Content -LiteralPath $recovery -Raw) -cne $stage) { throw 'Missing recovery on locked EXE' }
+                    Remove-Item -LiteralPath $recovery
+                } elseif (Test-Path -LiteralPath $recovery) { throw "Unexpected relaunch during $scenario" }
+                if ((Get-FileHash $fixture).Hash -ne (Get-FileHash dist\DUMMY-rec.exe).Hash) { throw "Unexpected binary after $scenario" }
             }
-            if ($upgrade.ExitCode) { throw "Update handoff failed: $($upgrade.ExitCode)" }
             if ((Get-Content "$folder\DUMMY-rec.install" -Raw -Encoding UTF8) -cne "Recordings=$audio") { throw 'Upgrade changed recording defaults' }
+            if (!(Test-Path "$folder\Start\DUMMY-rec.lnk") -or !(Test-Path "$folder\Desktop\DUMMY-rec.lnk") -or
+                $key.GetValue('Path') -cne "$baseline;$folder") { throw 'Upgrade changed tasks or PATH' }
             'keep' | Set-Content -LiteralPath "$folder\user-data.txt"
             Invoke-SetupProcess $test $options
             if ($key.GetValue('Path') -cne "$baseline;$folder" -or $key.GetValueKind('Path') -ne 'String') { throw 'Incorrect PATH after upgrade' }

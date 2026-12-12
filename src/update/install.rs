@@ -237,7 +237,7 @@ impl Setup {
         let stage = self.folder.0.file_name().unwrap().to_str().unwrap();
         // Setup signals only after any UAC prompt and preflight checks. If the
         // user cancels, the old recorder stays open and drops the staged file.
-        start_confirmed(stage, &mut self.command).map_err(|_| "Setup cancelled or unable to start. The recorder is still open. Retry or run setup manually from GitHub.".to_owned())?;
+        start_setup(stage, &mut self.command, 90_000)?;
         // The restarted recorder cleans the locked setup file after setup exits.
         std::mem::forget(self.folder);
         Ok(())
@@ -366,9 +366,7 @@ fn event_name(stage: &str) -> Vec<u16> {
         .collect()
 }
 
-// Wait in the temporary helper, never in the recorder. Keep both images
-// pinned until the new app has rendered or its process has exited.
-fn start_confirmed(stage: &str, command: &mut Command) -> Result<()> {
+fn create_event(stage: &str) -> Result<OwnedHandle> {
     let name = event_name(stage);
     // SAFETY: the event name is NUL terminated. Each non-null handle is
     // transferred exactly once and stays valid for the duration of the wait.
@@ -384,11 +382,51 @@ fn start_confirmed(stage: &str, command: &mut Command) -> Result<()> {
         }
         event
     };
-    let child = command.spawn().map_err(io)?;
+    Ok(ready)
+}
+
+fn wait_for_ready(ready: &OwnedHandle, child: &std::process::Child, timeout: u32) -> u32 {
     let handles = [ready.as_raw_handle(), child.as_raw_handle()];
     // SAFETY: both handles remain owned and open. If both are signaled,
     // the ready event has priority, including an immediate normal close.
-    let outcome = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
+    unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, timeout) }
+}
+
+// A late installer cannot proceed without the second signal. On timeout,
+// return control to the recorder without terminating setup or another app.
+fn start_setup(stage: &str, command: &mut Command, timeout: u32) -> Result<()> {
+    let ready = create_event(stage)?;
+    let accepted = create_event(&format!("accept-{stage}"))?;
+    let mut child = command.spawn().map_err(io)?;
+    let outcome = wait_for_ready(&ready, &child, timeout);
+    if outcome == WAIT_OBJECT_0 {
+        // SAFETY: accepted owns a live event handle for the whole call.
+        if unsafe { SetEvent(accepted.as_raw_handle()) } != 0 {
+            return Ok(());
+        }
+        return Err(io(std::io::Error::last_os_error()));
+    }
+    if outcome == WAIT_TIMEOUT {
+        // Setup may still have its own image locked. Retry cleanup once it exits.
+        let dir = env::temp_dir().join(stage);
+        let _ = thread::Builder::new()
+            .name("expired setup cleanup".into())
+            .spawn(move || {
+                if child.wait().is_ok() {
+                    cleanup(&dir);
+                }
+            });
+        return Err("Setup timed out. The recorder is still open. Close setup and retry.".into());
+    }
+    Err("Setup cancelled or unable to start. The recorder is still open. Retry or run setup manually from GitHub.".into())
+}
+
+// Only the portable rollback helper waits indefinitely. It must never
+// replace or roll back an executable while the new process is still live.
+fn start_confirmed(stage: &str, command: &mut Command) -> Result<()> {
+    let ready = create_event(stage)?;
+    let child = command.spawn().map_err(io)?;
+    let outcome = wait_for_ready(&ready, &child, INFINITE);
     if outcome == WAIT_OBJECT_0 {
         Ok(())
     } else if outcome == WAIT_OBJECT_0 + 1 {
@@ -494,10 +532,10 @@ pub(crate) fn startup_complete() {
             if !signal_ready(name) {
                 return; // Keep the backup if the helper cannot be reached.
             }
-        } else if flag != "--update-failed" && flag != "--upgraded" {
+        } else if flag != "--update-failed" && flag != "--upgraded" && flag != "--setup-failed" {
             return;
         }
-        let dir = if flag == "--upgraded" {
+        let dir = if flag == "--upgraded" || flag == "--setup-failed" {
             env::temp_dir().join(name)
         } else {
             exe.parent().unwrap().join(name)
@@ -557,8 +595,12 @@ mod tests {
             let command = setup_command(&home, &folder.0).unwrap();
             assert_eq!(command.get_program(), folder.0.join(SETUP));
             let args: Vec<_> = command.get_args().map(|s| s.to_str().unwrap()).collect();
-            assert!(args.contains(&expected) && args.contains(&"/NORESTART"));
-            assert!(args.contains(&format!("/DIR={}", home.display()).as_str()));
+            assert_eq!(
+                &args[..4],
+                &["/SILENT", "/NORESTART", "/SUPPRESSMSGBOXES", expected]
+            );
+            assert_eq!(args.len(), 6);
+            assert_eq!(args[4], format!("/DIR={}", home.display()));
             assert!(
                 args.iter()
                     .any(|arg| arg.strip_prefix("/DUMMYUPDATE=").is_some_and(stage_name))
@@ -586,7 +628,25 @@ mod tests {
     }
 
     #[test]
+    fn installer_timeout_returns_control_and_rejects_late_signal() {
+        let t = Temp::new();
+        let folder = Folder(new_folder(&t.0).unwrap());
+        let stage = folder.0.file_name().unwrap().to_str().unwrap();
+        let mut child = Command::new(env::current_exe().unwrap());
+        child
+            .args(["--exact", "update::install::tests::startup_child"])
+            .env("DUMMY_REC_DELAY_SETUP", "1");
+        let error = start_setup(stage, &mut child, 10).unwrap_err();
+        assert!(error.contains("timed out"));
+        assert!(!signal_ready(stage));
+        assert!(!signal_ready(&format!("accept-{stage}")));
+    }
+
+    #[test]
     fn startup_child() {
+        if env::var_os("DUMMY_REC_DELAY_SETUP").is_some() {
+            thread::sleep(Duration::from_millis(250));
+        }
         if let Ok(stage) = env::var("DUMMY_REC_TEST_READY") {
             assert!(stage_name(&stage));
             assert!(signal_ready(&stage));

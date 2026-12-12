@@ -25,6 +25,7 @@ pub struct Updates {
     progress: Option<Arc<AtomicUsize>>,
     status: String,
     popup: bool,
+    startup_offer: bool,
     restart_requested: bool,
     pub(crate) restarting: bool,
 }
@@ -63,6 +64,9 @@ impl Drop for Updates {
     }
 }
 
+#[cfg(test)]
+const NOTES: &str = "Fixture update highlights.\nAvailable offline.";
+#[cfg(not(test))]
 const NOTES: &str = include_str!(concat!(env!("OUT_DIR"), "/whats-new.txt"));
 
 fn show_notes(previous: Option<&str>, existing: bool, upgraded: bool) -> bool {
@@ -120,8 +124,8 @@ impl App {
         if modal.inner || modal.should_close() {
             self.updates.whats_new = false;
         }
-        // Closing the app while the highlights are open also counts as a view.
-        if self.settings.last_seen_version.as_deref() != Some(CURRENT) {
+        // Dismissing the modal without acknowledgement keeps it for next launch.
+        if modal.inner {
             self.settings.last_seen_version = Some(CURRENT.into());
             if let Err(e) = self.save() {
                 self.notice = e;
@@ -162,6 +166,7 @@ impl App {
             && !self.settings_open
             && self.close_error.is_none()
             && self.partial_recovery.is_none()
+            && self.change.is_none()
     }
 
     pub(crate) fn poll_updates(&mut self, ctx: &egui::Context) {
@@ -188,6 +193,7 @@ impl App {
                 Ok(Response::Checked(release, manual)) => {
                     u.available = release;
                     u.popup = manual && u.available.is_some();
+                    u.startup_offer = !manual && u.available.is_some();
                     u.status = if let Some(release) = &u.available {
                         format!("{} is available.", release.tag_name)
                     } else {
@@ -207,6 +213,10 @@ impl App {
                     u.restart_requested = false;
                 }
             }
+        }
+        if u.startup_offer && (idle || u.popup) {
+            u.startup_offer = false;
+            u.popup |= self.settings.auto_updates && u.available.is_some();
         }
         if u.worker.is_some() {
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -377,6 +387,14 @@ impl Updates {
     pub(crate) fn fixture_release(&mut self) {
         self.available = Some(super::tests::release("v99.0.0"));
         self.popup = true;
+    }
+    pub(crate) fn fixture_startup(&mut self) {
+        self.worker = Some(thread::spawn(|| {
+            Ok(Response::Checked(
+                Some(super::tests::release("v99.0.0")),
+                false,
+            ))
+        }));
     }
     pub(crate) fn checking(&self) -> bool {
         self.worker.is_some()

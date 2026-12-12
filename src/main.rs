@@ -165,7 +165,14 @@ impl App {
         {
             app.notice="Update failed. The previous version was kept. Retry from About or download the EXE from GitHub.".into();
         }
-        app.check_updates(false);
+        if std::env::args_os()
+            .nth(1)
+            .is_some_and(|arg| arg == "--setup-failed")
+        {
+            app.notice="Setup could not finish. The previous version reopened. Close other copies and retry from About.".into();
+        } else {
+            app.check_updates(false);
+        }
         app
     }
     fn scan(&mut self) {

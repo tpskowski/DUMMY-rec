@@ -7,8 +7,9 @@ AppPublisherURL=https://github.com/tpskowski/DUMMY-rec
 AppUpdatesURL=https://github.com/tpskowski/DUMMY-rec/releases
 PrivilegesRequired=lowest
 #ifdef SmokeTest
-AppId=DUMMY-rec-Smoke
-CreateUninstallRegKey=no
+; Isolate previous task choices and wizard data for each smoke run.
+AppId=DUMMY-rec-Smoke-{#SmokeTest}
+PrivilegesRequiredOverridesAllowed=commandline
 #else
 AppId=DUMMY-rec
 PrivilegesRequiredOverridesAllowed=dialog
@@ -60,7 +61,8 @@ Filename: "{app}\DUMMY-rec.exe"; Parameters: "{code:LaunchArgs}"; Flags: nowait 
 var
   RecordingPage: TInputQueryWizardPage;
   DefaultFolder, UpdateStage: String;
-  Upgrading: Boolean;
+  Upgrading, HandoffAccepted: Boolean;
+  OriginalExe, OriginalHash: String;
 
 function IsAppUpdate: Boolean;
 begin
@@ -120,7 +122,7 @@ begin
   RecordingPage.Add('&Default folder:', False);
   RecordingPage.Values[0] := GetPreviousData('Recordings', '');
 #ifdef SmokeTest
-  RecordingPage.Values[0] := ExpandConstant('{param:RECORDINGS|}');
+  if not IsAppUpdate then RecordingPage.Values[0] := ExpandConstant('{param:RECORDINGS|}');
 #endif
   if RecordingPage.Values[0] = '' then RecordingPage.Values[0] := DefaultFolder;
 #ifdef SmokeTest
@@ -164,10 +166,13 @@ function OpenReadyEvent(Access: Cardinal; Inherit: Boolean; Name: String): Nativ
 function SignalReadyEvent(Handle: NativeInt): Boolean;
   external 'SetEvent@kernel32.dll stdcall';
 
+function WaitForAcceptance(Handle: NativeInt; Milliseconds: Cardinal): Cardinal;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+
 function ReadyToUpgrade(AppDir: String): Boolean;
 var
   Scope: AnsiString;
-  Event: NativeInt;
+  Event, Accepted: NativeInt;
   I: Integer;
 begin
   Result := False;
@@ -179,7 +184,12 @@ begin
      (String(Scope) <> InstallScope) then exit;
   Event := OpenReadyEvent(2, False, 'Local\DUMMY-rec-ready-' + UpdateStage);
   if Event = 0 then exit;
-  Result := SignalReadyEvent(Event);
+  Accepted := OpenReadyEvent($00100000, False, 'Local\DUMMY-rec-ready-accept-' + UpdateStage);
+  if Accepted <> 0 then begin
+    if SignalReadyEvent(Event) then
+      Result := WaitForAcceptance(Accepted, 15000) = 0;
+    CloseHandle(Accepted);
+  end;
   CloseHandle(Event);
 end;
 
@@ -233,12 +243,19 @@ begin
     Upgrading := GetVersionNumbersString(Exe, OldVersion) and (OldVersion <> '{#AppVersion}.0');
     Retries := 0;
     if IsAppUpdate then begin
+      OriginalExe := Exe;
+      OriginalHash := GetSHA256OfFile(Exe);
       if not ReadyToUpgrade(AppDir) then begin
         Result := 'Cannot confirm the running recorder or installation scope.';
         exit;
       end;
       { Only the requesting app closes itself. Never terminate a recorder. }
+      HandoffAccepted := True;
+#ifdef SmokeTest
+      Retries := 10;
+#else
       Retries := 300;
+#endif
     end;
     repeat
       Handle := CreateFile(Exe, $40000000, 7, 0, 3, 0, 0);
@@ -362,6 +379,28 @@ end;
 procedure CurStepChanged(Step: TSetupStep);
 begin
   if Step = ssPostInstall then UpdatePath(WizardIsTaskSelected('addpath'));
+  if Step = ssDone then HandoffAccepted := False;
+end;
+
+{ Recover only a confirmed handoff that failed, and only the unchanged
+  original image. Never start an unknown or partially replaced file. }
+procedure DeinitializeSetup;
+var
+  ResultCode: Integer;
+begin
+  if not HandoffAccepted then exit;
+  try
+    if not FileExists(OriginalExe) or (GetSHA256OfFile(OriginalExe) <> OriginalHash) then exit;
+#ifdef SmokeTest
+    SaveStringToFile(ExpandConstant('{src}\recovery-requested.txt'), UpdateStage, False);
+#else
+    if not ExecAsOriginalUser(OriginalExe, '--setup-failed ' + UpdateStage,
+        ExtractFileDir(OriginalExe), SW_SHOWNORMAL, ewNoWait, ResultCode) then
+      Log('Could not reopen the previous recorder: ' + IntToStr(ResultCode));
+#endif
+  except
+    Log('Could not verify the previous recorder: ' + GetExceptionMessage);
+  end;
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);

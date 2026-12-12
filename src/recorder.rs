@@ -1924,6 +1924,30 @@ pub(crate) mod tests {
         }
     }
     #[test]
+    fn startup_update_waits_for_idle_then_prompts_only_once() {
+        let mut app = fixture();
+        let ctx = Context::default();
+        app.settings.auto_updates = true;
+        app.settings.theme.apply(&ctx);
+        let size = app.timeline_size;
+        app.live = Some(Live::new(&app.settings).0);
+        app.updates.fixture_startup();
+        let start = std::time::Instant::now();
+        while app.updates.checking() {
+            app.poll_updates(&ctx);
+            assert!(start.elapsed() < std::time::Duration::from_secs(3));
+            std::thread::yield_now();
+        }
+        assert!(!app.updates.popup_open());
+        app.live = None;
+        app.poll_updates(&ctx);
+        assert!(app.updates.popup_open());
+        click(&mut app, &ctx, size, "REMIND ME LATER");
+        app.poll_updates(&ctx);
+        assert!(!app.updates.popup_open());
+    }
+
+    #[test]
     fn upgrade_highlights_once_per_profile_without_network() {
         let temp = crate::session::tests::Temp::new();
         let mut app = fixture();
@@ -1955,6 +1979,12 @@ pub(crate) mod tests {
                 .iter()
                 .any(|(s, _)| s.contains("##") || s.contains("**") || s.contains("How to update"))
         );
+        assert!(
+            rows.iter()
+                .any(|(s, _)| s.contains("Fixture update highlights"))
+        );
+        assert_eq!(app.settings.last_seen_version.as_deref(), Some("1.0.0"));
+        assert!(!path.exists(), "showing notes must not acknowledge them");
         click(&mut app, &ctx, size, "GOT IT");
         assert!(!app.updates.popup_open());
         app.settings = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
