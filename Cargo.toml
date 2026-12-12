@@ -4,7 +4,7 @@ members = ["."]
 
 [package]
 name = "dummy-rec"
-version = "0.9.0"
+version = "0.9.1"
 edition = "2024"
 publish = false
 license = "MIT"

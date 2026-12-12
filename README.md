@@ -8,10 +8,12 @@ Record microphones, individual apps, or full system audio on Windows 11 x64. DUM
 
 ## Install
 
-Choose a build from [GitHub Releases](https://github.com/tpskowski/DUMMY-rec/releases).
+**[Download installer](https://github.com/tpskowski/DUMMY-rec/releases/latest/download/DUMMY-rec-Setup.exe)** · **[Download portable EXE](https://github.com/tpskowski/DUMMY-rec/releases/latest/download/DUMMY-rec.exe)**
 
-- **Portable** — Run `DUMMY-rec.exe` from a writable folder. Settings and recordings stay beside it by default.
-- **Installer** — Run `DUMMY-rec-Setup.exe` for yourself or all users (administrator approval required). Choose the install folder and initial recording folder. The Start menu shortcut is checked by default. Desktop and PATH are optional. PATH lets you launch the GUI with `DUMMY-rec` in a new terminal. System PATH requires a folder under Program Files.
+Both links download the latest stable build for Windows 11 x64. See [release notes and SHA-256 checksums](https://github.com/tpskowski/DUMMY-rec/releases/latest) or [older versions](https://github.com/tpskowski/DUMMY-rec/releases).
+
+- **Installer** — Run `DUMMY-rec-Setup.exe` for yourself or choose all users with administrator approval. Choose the install folder and initial recording folder. The Start menu shortcut is checked by default. Desktop and PATH are optional. PATH lets you launch the GUI with `DUMMY-rec` in a new terminal. System PATH requires a folder under Program Files.
+- **Portable** — Save `DUMMY-rec.exe` in a writable folder and run it there. Settings and recordings stay beside it by default.
 
 Installed copies keep `settings.json` and the default `Recordings\` under `%LOCALAPPDATA%\DUMMY-rec\` for each user. A custom recording folder applies to new profiles only. Uninstall from Windows **Installed apps** to leave that data intact. Portable settings stay separate.
 
@@ -44,6 +46,8 @@ For installed copies, choose **View on GitHub**, finish exports, close the app a
 GitHub receives normal HTTPS requests. DUMMY:rec sends no telemetry, tokens, recordings, or settings. Release metadata is cached locally. The checksum detects corruption. Both files come from the same release and the EXE is currently unsigned.
 
 ## Development
+
+See the [proposed v1.0 plan](docs/v1-plan.md). Each pull request to `main` must increase the `dummy-rec` version in both `Cargo.toml` and `Cargo.lock`. Choose a stable `MAJOR.MINOR.PATCH` with an unused `vMAJOR.MINOR.PATCH` tag. The **Release version** check runs before merge. Pushing the matching tag after merge creates a draft release.
 
 See the [upgrade test](docs/upgrade-test.md) for release verification. The Rust app uses egui and Windows WASAPI. Run the build from the project root with stable Rust, rustfmt, and Clippy.
 
