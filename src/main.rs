@@ -6,6 +6,7 @@ mod export;
 mod onboarding;
 mod project;
 mod recorder;
+mod recordings;
 mod session;
 mod spectrum;
 mod storage;
@@ -61,6 +62,7 @@ struct ExportJob {
 
 #[derive(Default)]
 struct Scans {
+    root: Option<PathBuf>,
     devices: Option<thread::JoinHandle<Result<windows::Choices, String>>>,
     sessions: Option<thread::JoinHandle<project::RecoveryList>>,
     rescan: bool,
@@ -82,12 +84,15 @@ struct App {
     settings: Settings,
     source_filter: String,
     choices: Vec<Track>,
+    recordings: recordings::Browser,
     pending: project::RecoveryList,
     partial_recovery: Option<project::Recovery>,
     scans: Scans,
     close_error: Option<String>,
     spectrum: spectrum::Spectrum,
     mix_preview: Option<spectrum::Preview>,
+    #[cfg(test)]
+    test_backend: Option<project::Backend>,
     live: Option<Arc<Live>>,
     job: Option<thread::JoinHandle<Result<Option<project::Recording>, String>>>,
     exports: VecDeque<project::Recording>,
@@ -126,12 +131,15 @@ impl App {
             settings,
             source_filter: String::new(),
             choices: vec![],
+            recordings: Default::default(),
             pending: Default::default(),
             partial_recovery: None,
             scans: Default::default(),
             close_error: None,
             spectrum: Default::default(),
             mix_preview: None,
+            #[cfg(test)]
+            test_backend: None,
             live: None,
             job: None,
             exports: Default::default(),
@@ -145,6 +153,7 @@ impl App {
             notice,
             dirty: false,
         };
+        app.recordings.startup = app.settings.cleanup_reminders && app.storage.is_ok();
         app.scan();
         if std::env::args_os()
             .nth(1)
@@ -170,11 +179,16 @@ impl App {
 
     fn scan_sessions(&mut self) {
         let Ok(store) = &self.storage else { return };
+        let root = store.folder(&self.settings);
+        if self.scans.root.as_ref() != Some(&root) {
+            self.scans.root = Some(root.clone());
+            self.pending = Default::default();
+            self.partial_recovery = None;
+        }
         if self.scans.sessions.is_some() {
             self.scans.rescan = true;
             return;
         }
-        let root = store.folder(&self.settings);
         let retry = self.scans.retry.clone();
         match thread::Builder::new()
             .name("recovery scan".into())
@@ -186,6 +200,12 @@ impl App {
     }
 
     fn poll_scans(&mut self, ctx: &egui::Context) {
+        // Folder edits also take effect when Settings closes without Save.
+        if let Ok(store) = &self.storage
+            && self.scans.root.as_ref() != Some(&store.folder(&self.settings))
+        {
+            self.scan_sessions();
+        }
         if self.scans.devices.as_ref().is_some_and(|w| w.is_finished()) {
             match self
                 .scans
@@ -256,11 +276,18 @@ impl App {
         } else {
             None
         };
+        #[cfg(test)]
+        let backend = self.test_backend;
         match thread::Builder::new()
             .name("session".into())
             .stack_size(8 * 1024 * 1024)
             .spawn(move || match recovery {
                 Some(plan) => project::prepare_recovery(plan).map(Some),
+                #[cfg(test)]
+                None if backend.is_some() => {
+                    live.clock.fixed_ticks.set(2_500_000).unwrap();
+                    project::capture(settings, live, events, backend.unwrap(), |_| Ok(u64::MAX))
+                }
                 None => project::record(settings, live, events),
             }) {
             Ok(job) => self.job = Some(job),
@@ -475,6 +502,12 @@ impl App {
                         )
                         .changed();
                     self.dirty |= ui
+                        .checkbox(
+                            &mut self.settings.cleanup_reminders,
+                            "Offer premix cleanup at startup",
+                        )
+                        .changed();
+                    self.dirty |= ui
                         .checkbox(&mut self.settings.show_mark, "Show Mark button")
                         .changed();
                     let idle = self.job.is_none();
@@ -648,6 +681,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         if !self.updates.restarting {
             self.recorder_ui(ui);
+            self.recordings_window(ui.ctx());
             theme::resize_edges(ui.ctx());
             // Wait for one complete native frame before releasing the rollback copy.
             if ui.ctx().cumulative_frame_nr() > 0 {
@@ -694,12 +728,13 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.close_error = Some(e);
                 self.close = false;
-            } else if self.job.is_some() || self.save_count() > 0 {
+            } else if self.job.is_some() || self.save_count() > 0 || self.recordings.busy() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.close = true;
             }
         }
         if self.job.as_ref().is_some_and(|j| j.is_finished()) {
+            self.recordings.refresh = true;
             let result = self.job.take().unwrap().join().unwrap_or_else(|_| {
                 Err("Session worker failed. Check the recording folder for recovery.".into())
             });
@@ -752,6 +787,7 @@ impl App {
             .as_ref()
             .is_some_and(|job| job.worker.is_finished())
         {
+            self.recordings.refresh = true;
             let ExportJob { dir, worker } = self.saving.take().unwrap();
             match worker.join().unwrap_or_else(|_| {
                 Err("Export worker failed. Check the recording folder for recovery.".into())
@@ -782,7 +818,7 @@ impl App {
                 ),
             }
         }
-        if self.job.is_some() || self.save_count() > 0 {
+        if self.job.is_some() || self.save_count() > 0 || self.recordings.busy() {
             ctx.request_repaint_after(Duration::from_millis(40));
         } else if self.close {
             self.close = false;

@@ -28,6 +28,10 @@ pub struct Updates {
 }
 
 impl Updates {
+    pub(crate) fn popup_open(&self) -> bool {
+        self.popup && self.available.is_some()
+    }
+
     fn run(&mut self, work: impl FnOnce() -> Result<Response> + Send + 'static) {
         match thread::Builder::new()
             .name("GitHub updates".into())
@@ -82,6 +86,7 @@ impl App {
             && self.job.is_none()
             && self.live.is_none()
             && self.save_count() == 0
+            && !self.recordings.busy()
             && self.wizard.is_none()
             && !self.settings_open
             && self.close_error.is_none()

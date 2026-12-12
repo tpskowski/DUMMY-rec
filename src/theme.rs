@@ -39,6 +39,7 @@ pub struct TimerPalette {
     pub beam: [Color32; 3],
 }
 
+#[cfg_attr(test, derive(Clone, Copy))]
 pub enum Action {
     Record,
     Danger,
@@ -701,52 +702,58 @@ mod tests {
         for theme in [Theme::Original, Theme::Modern, Theme::Mono] {
             let ctx = egui::Context::default();
             theme.apply(&ctx);
-            let mut rect = egui::Rect::NOTHING;
-            let mut draw = |events, focus| {
-                let mut output = ctx.run_ui(
-                    egui::RawInput {
-                        events,
-                        ..Default::default()
-                    },
-                    |ui| {
-                        let response = theme.action(ui, Action::Danger, "REMOVE", true, 62.);
-                        rect = response.rect;
-                        if focus {
-                            response.request_focus();
-                        }
-                    },
-                );
-                output.textures_delta.clear();
-                let outlines = output
-                    .shapes
-                    .into_iter()
-                    .filter_map(|shape| {
-                        if let egui::Shape::Rect(r) = shape.shape {
-                            Some((r.rect, r.stroke.width))
-                        } else {
-                            None
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                (rect, outlines)
-            };
-            let (bounds, idle) = draw(vec![], false);
-            let point = bounds.center();
-            let inner = bounds.shrink(2.);
-            assert!(!idle.contains(&(inner, 1.)));
-            let (_, hover) = draw(vec![egui::Event::PointerMoved(point)], false);
-            assert!(hover.contains(&(inner, 1.)));
-            let button = |pressed| egui::Event::PointerButton {
-                pos: point,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: Default::default(),
-            };
-            let (_, down) = draw(vec![button(true)], false);
-            assert!(down.contains(&(inner, 2.)));
-            draw(vec![button(false), egui::Event::PointerGone], true);
-            let (_, focus) = draw(vec![], false);
-            assert!(focus.contains(&(bounds.expand(2.), 1.)));
+            for (kind, label) in [
+                (Action::Danger, "REMOVE"),
+                (Action::Record, "●  Record"),
+                (Action::Danger, "■  Stop"),
+            ] {
+                let mut rect = egui::Rect::NOTHING;
+                let mut draw = |events, focus| {
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            let response = theme.action(ui, kind, label, true, 90.);
+                            rect = response.rect;
+                            if focus {
+                                response.request_focus();
+                            }
+                        },
+                    );
+                    output.textures_delta.clear();
+                    let outlines = output
+                        .shapes
+                        .into_iter()
+                        .filter_map(|shape| {
+                            if let egui::Shape::Rect(r) = shape.shape {
+                                Some((r.rect, r.stroke.width))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    (rect, outlines)
+                };
+                let (bounds, idle) = draw(vec![], false);
+                let point = bounds.center();
+                let inner = bounds.shrink(2.);
+                assert!(!idle.contains(&(inner, 1.)));
+                let (_, hover) = draw(vec![egui::Event::PointerMoved(point)], false);
+                assert!(hover.contains(&(inner, 1.)));
+                let button = |pressed| egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                };
+                let (_, down) = draw(vec![button(true)], false);
+                assert!(down.contains(&(inner, 2.)));
+                draw(vec![button(false), egui::Event::PointerGone], true);
+                let (_, focus) = draw(vec![], false);
+                assert!(focus.contains(&(bounds.expand(2.), 1.)));
+            }
         }
     }
 }

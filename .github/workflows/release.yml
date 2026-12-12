@@ -2,13 +2,16 @@ name: Draft Windows release
 
 on:
   push:
+    branches: [main]
+    paths:
+      - 'docs/releases/v*.md'
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
 
 permissions:
   contents: write
 
-concurrency: release-${{ github.ref }}
+concurrency: release-${{ github.sha }}
 
 jobs:
   release:
@@ -31,9 +34,15 @@ jobs:
           $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $app = $metadata.packages | Where-Object name -eq 'dummy-rec'
-          if (!$app -or $env:GITHUB_REF_NAME -cne "v$($app.version)") {
-            throw "Tag $env:GITHUB_REF_NAME must match Cargo version v$($app.version)"
+          if (!$app -or $app.version -notmatch '^\d+\.\d+\.\d+$') { throw "Expected a stable dummy-rec version" }
+          $tag = "v$($app.version)"
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne $tag) {
+            throw "Tag $env:GITHUB_REF_NAME must match Cargo version $tag"
           }
+          if ($env:GITHUB_REF_TYPE -eq 'branch' -and !(Test-Path -LiteralPath "docs/releases/$tag.md" -PathType Leaf)) {
+            throw "Release notes must match Cargo version $tag"
+          }
+          "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
 
       - name: Verify third-party notices
         run: python tools/notices.py --check
@@ -48,4 +57,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:GITHUB_REF_NAME dist/DUMMY-rec.exe dist/DUMMY-rec.exe.sha256 dist/DUMMY-rec-Setup.exe dist/DUMMY-rec-Setup.exe.sha256 LICENSE THIRD-PARTY-NOTICES.txt dist/COPYRIGHT-library.html --repo $env:GITHUB_REPOSITORY --verify-tag --draft --generate-notes --title "DUMMY:rec $env:GITHUB_REF_NAME"
+          $tag = $env:RELEASE_TAG
+          $notes = "docs/releases/$tag.md"
+          $noteArgs = @('--generate-notes')
+          if (Test-Path -LiteralPath $notes -PathType Leaf) {
+            $noteArgs = @('--notes-file', $notes)
+          }
+          $targetArgs = @('--verify-tag')
+          if ($env:GITHUB_REF_TYPE -eq 'branch') {
+            $targetArgs = @('--target', $env:GITHUB_SHA)
+          }
+          gh release create $tag dist/DUMMY-rec.exe dist/DUMMY-rec.exe.sha256 dist/DUMMY-rec-Setup.exe dist/DUMMY-rec-Setup.exe.sha256 LICENSE THIRD-PARTY-NOTICES.txt dist/COPYRIGHT-library.html --repo $env:GITHUB_REPOSITORY --draft @targetArgs @noteArgs --title "DUMMY:rec $tag"

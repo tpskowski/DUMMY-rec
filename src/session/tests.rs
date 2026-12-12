@@ -15,6 +15,13 @@ impl Drop for Temp {
 }
 
 pub fn decode(path: &Path, channels: u8) -> Vec<f32> {
+    decode_interleaved(path, channels)
+        .into_iter()
+        .step_by(channels as usize)
+        .collect()
+}
+
+pub fn decode_interleaved(path: &Path, channels: u8) -> Vec<f32> {
     let stream = MediaSourceStream::new(Box::new(File::open(path).unwrap()), Default::default());
     let mut reader = symphonia::default::get_probe()
         .format(
@@ -41,7 +48,7 @@ pub fn decode(path: &Path, channels: u8) -> Vec<f32> {
         assert_eq!(audio.spec().channels.count(), channels as usize);
         let mut buf = SampleBuffer::<f32>::new(audio.capacity() as u64, *audio.spec());
         buf.copy_interleaved_ref(audio);
-        out.extend(buf.samples().iter().step_by(channels as usize).copied());
+        out.extend_from_slice(buf.samples());
     }
     out
 }
@@ -55,10 +62,59 @@ pub fn signal(frames: usize, channels: u8) -> Vec<u8> {
         .collect()
 }
 
-fn wait_frames(s: &Status, frames: u64) {
+pub fn stereo(frames: usize) -> Vec<u8> {
+    (0..frames)
+        .flat_map(|i| {
+            [48., 24.].into_iter().flat_map(move |period| {
+                (((i as f32 * std::f32::consts::TAU / period).sin() * 16000.) as i16).to_le_bytes()
+            })
+        })
+        .collect()
+}
+
+// Measure 1 and 2 kHz independently of codec phase and encoder delay.
+pub fn assert_stereo(samples: &[f32]) {
+    let frames = samples.as_chunks::<2>().0;
+    for channel in 0..2 {
+        let amplitude = |period: f32| {
+            let (mut x, mut y) = (0_f32, 0_f32);
+            for (i, frame) in frames.iter().enumerate() {
+                let (sin, cos) = (i as f32 * std::f32::consts::TAU / period).sin_cos();
+                x += sin * frame[channel];
+                y += cos * frame[channel];
+            }
+            2. * x.hypot(y) / frames.len() as f32
+        };
+        let tones = [amplitude(48.), amplitude(24.)];
+        assert!(
+            tones[channel] > 0.3 && tones[1 - channel] < 0.08,
+            "channel {channel}: {tones:?}"
+        );
+    }
+}
+
+pub fn wait_for_stop(s: &Status) {
+    let start = Instant::now();
+    while !s.stopping() {
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "still active at {} frames, connections={}",
+            s.frames.load(Relaxed),
+            s.connections.load(Relaxed)
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+pub fn wait_frames(s: &Status, frames: u64) {
     let start = std::time::Instant::now();
     while s.frames.load(Relaxed) < frames {
-        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "expected {frames} frames, observed {}, stopping={}",
+            s.frames.load(Relaxed),
+            s.stopping()
+        );
         thread::sleep(Duration::from_millis(1));
     }
 }

@@ -118,6 +118,16 @@ impl App {
                             .unwrap()
                             .size = 12.;
                     }
+                    let tight = !self.compact && ui.available_width() < 500.;
+                    if tight {
+                        ui.spacing_mut().item_spacing.x = 2.;
+                        ui.spacing_mut().button_padding.x = 2.;
+                        ui.style_mut()
+                            .text_styles
+                            .get_mut(&egui::TextStyle::Button)
+                            .unwrap()
+                            .size = 11.;
+                    }
                     self.transport(ui, narrow);
                     if !self.compact {
                         if !narrow {
@@ -137,6 +147,17 @@ impl App {
                             self.settings_open = true;
                         }
                         self.about(ui, size);
+                        if ui
+                            .button(RichText::new("RECORDINGS").strong().size(if tight {
+                                10.
+                            } else {
+                                12.
+                            }))
+                            .clicked()
+                        {
+                            self.recordings.show(ui.ctx());
+                            self.scan_sessions();
+                        }
                         self.update_indicator(ui);
                     });
                 });
@@ -588,16 +609,19 @@ fn meter(ui: &mut Ui, width: f32, peak: f32, color: Color32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         project::{Settings, Source},
         session::History,
     };
     use egui::{Context, Event, Pos2, RawInput, Vec2};
-    use std::sync::Arc;
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
 
-    fn fixture() -> App {
+    pub(crate) fn fixture() -> App {
         App {
             updates: Default::default(),
             settings_open: false,
@@ -613,12 +637,14 @@ mod tests {
             settings: Settings::default(),
             source_filter: String::new(),
             choices: vec![Track::new(Source::Discord, "Discord")],
+            recordings: Default::default(),
             pending: Default::default(),
             partial_recovery: None,
             scans: Default::default(),
             close_error: None,
             spectrum: Default::default(),
             mix_preview: None,
+            test_backend: None,
             live: None,
             job: None,
             exports: Default::default(),
@@ -738,10 +764,18 @@ mod tests {
     }
 
     fn poll_until(app: &mut App, ctx: &Context, done: impl Fn(&App) -> bool) {
-        let start = std::time::Instant::now();
+        let start = Instant::now();
         while !done(app) {
-            assert!(start.elapsed() < std::time::Duration::from_secs(10));
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "state={}, saves={}, saved={:?}, failures={:?}, notice={}",
+                app.transport_state(),
+                app.save_count(),
+                app.saved,
+                app.failures,
+                app.notice
+            );
+            std::thread::sleep(Duration::from_millis(5));
             app.poll_jobs(ctx);
         }
     }
@@ -763,34 +797,31 @@ mod tests {
             fallback: false,
             installed: false,
         });
-        // Hold the exporter busy until both subsequent captures have stopped.
+        app.test_backend = Some(|s, _| {
+            s.started("test".into(), 2);
+            s.status.connections.store(1, Relaxed);
+            s.packet(Some(0), false, &signal(12000, 2));
+            crate::session::tests::wait_for_stop(&s.status);
+            Ok(())
+        });
         let (tx, rx) = std::sync::mpsc::channel();
         app.saving = Some(crate::ExportJob {
             dir: temp.0.join("older"),
-            worker: std::thread::spawn(move || rx.recv().unwrap()),
+            worker: std::thread::spawn(move || rx.recv_timeout(Duration::from_secs(30)).unwrap()),
         });
         for gain in [100, 50] {
             assert_eq!(app.transport_state(), "Ready");
+            if gain == 50 {
+                app.settings.tracks = vec![Track::new(Source::Discord, "Discord")];
+                app.settings.mix_format = crate::export::Format::Flac;
+                app.settings.keep = false;
+            }
             app.settings.tracks[0].gain = gain;
-            let settings = app.settings.clone();
-            let (live, events) = Live::new(&settings);
-            live.clock.fixed_ticks.set(2_500_000).unwrap();
-            app.live = Some(live.clone());
-            app.meters = vec![0.];
-            app.job = Some(std::thread::spawn(move || {
-                project::capture(
-                    settings,
-                    live,
-                    events,
-                    |s, _| {
-                        s.started("test".into(), 2);
-                        s.status.connections.store(1, Relaxed);
-                        s.packet(Some(0), false, &signal(12000, 2));
-                        Ok(())
-                    },
-                    |_| Ok(u64::MAX),
-                )
-            }));
+            click(&mut app, &ctx, size, "●  Record");
+            poll_until(&mut app, &ctx, |a| {
+                a.live.as_ref().unwrap().statuses()[0].frames.load(Relaxed) == 12000
+            });
+            click(&mut app, &ctx, size, "■  Stop");
             poll_until(&mut app, &ctx, |a| a.job.is_none());
             assert!(app.live.is_none());
             assert!(project::pending(&temp.0).is_empty());
@@ -799,13 +830,16 @@ mod tests {
         let rows = frame(&mut app, &ctx, size, vec![]);
         assert!(rows.iter().any(|(name, _)| name.contains("Saving")));
         assert!(rows.iter().any(|(name, _)| name.ends_with("Record")));
-        // A failed prior export must not touch the new live session or get
-        // overwritten by later successful exports.
-        let (current, _events) = Live::new(&app.settings);
-        app.live = Some(current.clone());
-        let (finish, waiting) = std::sync::mpsc::channel();
-        app.job = Some(std::thread::spawn(move || waiting.recv().unwrap()));
+        app.settings.tracks = vec![Track::new(Source::Firefox, "Firefox")];
+        app.settings.keep = true;
+        app.settings.mix_format = crate::export::Format::Wav;
+        click(&mut app, &ctx, size, "●  Record");
+        let current = app.live.clone().unwrap();
+        poll_until(&mut app, &ctx, |_| {
+            current.statuses()[0].frames.load(Relaxed) == 12000
+        });
         tx.send(Err("older save failed".into())).unwrap();
+        // Both successful queued exports and the older failure arrive during capture.
         poll_until(&mut app, &ctx, |a| a.save_count() == 0);
         assert!(Arc::ptr_eq(&current, app.live.as_ref().unwrap()));
         assert!(!current.stop.load(Relaxed));
@@ -814,13 +848,24 @@ mod tests {
         poll_until(&mut app, &ctx, |a| a.scans.sessions.is_none());
         assert_eq!(app.saved.len(), 2);
         assert_ne!(app.saved[0].parent(), app.saved[1].parent());
+        assert!(app.saved[0].ends_with("mix.wav"));
+        assert!(
+            app.saved[0]
+                .with_file_name("01-Default microphone.flac")
+                .is_file()
+        );
+        assert!(app.saved[1].ends_with("mix.flac"));
+        assert!(!app.saved[1].with_file_name("01-Discord.flac").exists());
         let a = decode(&app.saved[0], 2);
         let b = decode(&app.saved[1], 2);
         assert!(a.iter().any(|s| s.abs() > 0.2));
-        assert_eq!(a.len(), b.len());
+        assert_eq!((a.len(), b.len()), (12000, 12000));
         assert!(a.iter().zip(&b).all(|(a, b)| (a * 0.5 - b).abs() < 0.0001));
-        finish.send(Err("simulation".into())).unwrap();
-        let _ = app.job.take().unwrap().join().unwrap();
+        click(&mut app, &ctx, size, "■  Stop");
+        poll_until(&mut app, &ctx, |a| a.job.is_none() && a.save_count() == 0);
+        assert_eq!(app.saved.len(), 3);
+        assert!(app.saved[2].with_file_name("01-Firefox.flac").is_file());
+        assert_eq!(decode(&app.saved[2], 2), a);
     }
 
     #[test]
@@ -901,10 +946,7 @@ mod tests {
                         s.started("test".into(), 2);
                         s.status.connections.store(1, Relaxed);
                         s.packet(Some(0), false, &signal(12000, 2));
-                        let start = std::time::Instant::now();
-                        while !s.status.stopping() && start.elapsed().as_secs() < 10 {
-                            std::thread::sleep(std::time::Duration::from_millis(2));
-                        }
+                        crate::session::tests::wait_for_stop(&s.status);
                         Ok(())
                     },
                     |_| Ok(u64::MAX),
@@ -1061,7 +1103,9 @@ mod tests {
             let (tx, rx) = std::sync::mpsc::channel();
             app.saving = Some(crate::ExportJob {
                 dir: "older".into(),
-                worker: std::thread::spawn(move || rx.recv().unwrap()),
+                worker: std::thread::spawn(move || {
+                    rx.recv_timeout(Duration::from_secs(30)).unwrap()
+                }),
             });
             let mut input = RawInput::default();
             input
@@ -1087,7 +1131,12 @@ mod tests {
                 })
             })
             .unwrap();
+            let start = Instant::now();
             while !app.saving.as_ref().unwrap().worker.is_finished() {
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "export still running, failed={failed}"
+                );
                 std::thread::yield_now();
             }
             let mut out = ctx.run_ui(RawInput::default(), |ui| app.poll_jobs(ui.ctx()));
@@ -1100,6 +1149,119 @@ mod tests {
             );
             assert!(!app.close);
             assert_eq!(!app.failures.is_empty(), failed);
+        }
+    }
+
+    #[test]
+    fn each_queued_save_gets_five_seconds() {
+        let mut app = fixture();
+        let ctx = Context::default();
+        app.saved.extend(["first.wav".into(), "second.wav".into()]);
+        for (time, expected) in [
+            (10., Some("first.wav")),
+            (14.999, Some("first.wav")),
+            (15., Some("second.wav")),
+            (19.999, Some("second.wav")),
+            (20., None),
+        ] {
+            ctx.run_ui(
+                RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| app.session_feedback(ui),
+            )
+            .textures_delta
+            .clear();
+            assert_eq!(app.saved.front().and_then(|p| p.to_str()), expected);
+        }
+        assert!(app.saved_until.is_none());
+    }
+
+    #[test]
+    fn timer_segments_and_equalizer_render_in_both_layouts() {
+        use crate::theme::Theme;
+        for theme in [Theme::Original, Theme::Modern, Theme::Mono] {
+            let ctx = Context::default();
+            theme.apply(&ctx);
+            let mut app = fixture();
+            app.settings.theme = theme;
+            app.live = Some(Live::new(&app.settings).0);
+            for compact in [false, true] {
+                let width = if compact { 200. } else { 400. };
+                for frames in [0, 3600 * crate::session::RATE] {
+                    app.spectrum.levels[3] = 0.75;
+                    let mut output = ctx.run_ui(RawInput::default(), |ui| {
+                        timer::show(ui, &app.settings, frames, "Recording", width, compact);
+                        app.equalizer(ui, width, compact);
+                    });
+                    output.textures_delta.clear();
+                    let palette = theme.timer_palette(frames);
+                    let segments = output
+                        .shapes
+                        .iter()
+                        .filter_map(|s| match &s.shape {
+                            egui::Shape::Path(p) if p.fill == palette.lit => Some(p),
+                            _ => None,
+                        })
+                        .count();
+                    // Eight zeroes, or seven zeroes and a one at the hour boundary.
+                    assert_eq!(segments, if frames == 0 { 48 } else { 44 });
+                    assert!(output.shapes.iter().any(|s| matches!(&s.shape,
+                        egui::Shape::Mesh(m) if m.vertices.len()==4 && m.indices.len()==6
+                        && m.vertices[0].pos.y < m.vertices[2].pos.y
+                        && m.vertices[0].color == if theme == Theme::Mono {egui::Color32::WHITE} else {egui::Color32::from_rgb(178,245,46)}
+                        && m.vertices.iter().all(|v| s.clip_rect.contains(v.pos)))));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tab_and_enter_operate_transport_in_both_layouts() {
+        use crate::theme::Theme;
+        for theme in [Theme::Original, Theme::Modern, Theme::Mono] {
+            for narrow in [false, true] {
+                let ctx = Context::default();
+                theme.apply(&ctx);
+                let mut app = fixture();
+                app.settings.theme = theme;
+                app.settings.show_mark = true;
+                let (live, events) = Live::new(&app.settings);
+                app.live = Some(live.clone());
+                let mut draw = |key: Option<egui::Key>| {
+                    let events = key
+                        .into_iter()
+                        .map(|key| Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: Default::default(),
+                        })
+                        .collect();
+                    ctx.run_ui(
+                        RawInput {
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            ui.horizontal(|ui| app.transport(ui, narrow));
+                        },
+                    )
+                    .textures_delta
+                    .clear();
+                    ctx.memory(|m| m.focused())
+                };
+                draw(None);
+                let stop = draw(Some(egui::Key::Tab)).unwrap();
+                let pause = draw(Some(egui::Key::Tab)).unwrap();
+                assert_ne!(stop, pause);
+                draw(Some(egui::Key::Enter));
+                assert!(live.clock.paused());
+                assert_eq!(events.try_recv().unwrap().1, "pause");
+                assert!(!live.stop.load(Relaxed));
+            }
         }
     }
 
@@ -1145,10 +1307,18 @@ mod tests {
             assert_eq!(snapshot(&mut app), idle);
             app.job = None;
             app.live = None;
-            let now = ctx.input(|i| i.time);
             app.saved.push_back("Recordings/mix.mp3".into());
             assert_eq!(snapshot(&mut app), (idle.0, true));
-            app.saved_until = Some(now);
+            let deadline = app.saved_until.unwrap();
+            ctx.run_ui(
+                RawInput {
+                    time: Some(deadline),
+                    ..Default::default()
+                },
+                |ui| app.session_feedback(ui),
+            )
+            .textures_delta
+            .clear();
             assert_eq!(snapshot(&mut app), idle);
             assert!(app.saved.is_empty());
         }
@@ -1737,7 +1907,9 @@ mod tests {
             let (tx, rx) = std::sync::mpsc::channel();
             app.saving = Some(crate::ExportJob {
                 dir: temp.0.clone(),
-                worker: std::thread::spawn(move || rx.recv().unwrap()),
+                worker: std::thread::spawn(move || {
+                    rx.recv_timeout(Duration::from_secs(30)).unwrap()
+                }),
             });
             app.updates.request_restart();
             app.poll_updates(&ctx);
@@ -1825,13 +1997,21 @@ mod tests {
                 let mut app = fixture();
                 app.settings.show_mark = true;
                 app.compact = size.y == 195.;
+                app.updates.fixture_release();
                 let ctx = Context::default();
                 app.settings.theme = theme;
                 theme.apply(&ctx);
                 let positions = |app: &mut App| {
                     frame(app, &ctx, size, vec![]);
                     let rows = frame(app, &ctx, size, vec![]);
-                    let mut names = vec!["●  Record", "Pause", "Mark (", "?", "\u{2699}"];
+                    let mut names = vec![
+                        "●  Record",
+                        "Pause",
+                        "Mark (",
+                        "RECORDINGS",
+                        "?",
+                        "\u{2699}",
+                    ];
                     if let Some(live) = &app.live {
                         names[0] = "■  Stop";
                         if live.clock.paused() {
@@ -1853,6 +2033,10 @@ mod tests {
                 };
                 let idle = positions(&mut app);
                 assert!(idle[0].x < 65., "Record should start at the left edge");
+                assert!(idle[3].x < idle[4].x && idle[4].x < idle[5].x);
+                if !app.compact {
+                    assert!(idle[6].x + 54. < idle[3].x, "{theme:?} {size:?}: {idle:?}");
+                }
                 let (live, _rx) = Live::new(&app.settings);
                 app.live = Some(live.clone());
                 app.job = Some(std::thread::spawn(|| Err("simulation".into())));

@@ -8,6 +8,8 @@ use wasapi::{DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat};
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 pub mod activity;
 mod discovery;
+mod recordings;
+pub use recordings::{open_path, recycle_folder};
 
 /// Work area excludes the taskbar. Windows uses physical pixels, egui uses points.
 pub fn work_area(outer: eframe::egui::Rect, scale: f32) -> Option<std::ops::Range<f32>> {
