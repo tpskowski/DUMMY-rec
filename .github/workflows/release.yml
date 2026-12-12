@@ -60,6 +60,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = $env:RELEASE_TAG
+          # Publishing a draft can push its tag and trigger this workflow again.
+          # Include unpublished drafts as well as public releases on retries.
+          $existing = gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($existing -ccontains $tag) {
+            Write-Host "Release or draft already exists for $tag. Skipping creation."
+            exit 0
+          }
           $notes = "docs/releases/$tag.md"
           $noteArgs = @('--generate-notes')
           if (Test-Path -LiteralPath $notes -PathType Leaf) {
