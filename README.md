@@ -6,12 +6,12 @@ Record microphones, individual apps, or full system audio on Windows 11 x64. DUM
 
 ## Install
 
-**[Download installer](https://github.com/tpskowski/DUMMY-rec/releases/latest/download/DUMMY-rec-Setup.exe)** Â· **[Download portable EXE](https://github.com/tpskowski/DUMMY-rec/releases/latest/download/DUMMY-rec.exe)**
+**[Download installer](https://github.com/tpskowski/DUMMY-rec/releases/latest/download/DUMMY-rec-Setup.exe)** · **[Download portable EXE](https://github.com/tpskowski/DUMMY-rec/releases/latest/download/DUMMY-rec.exe)**
 
 Both links download the latest stable build for Windows 11 x64. See [release notes and SHA-256 checksums](https://github.com/tpskowski/DUMMY-rec/releases/latest) or [older versions](https://github.com/tpskowski/DUMMY-rec/releases).
 
-- **Installer** â€” Run `DUMMY-rec-Setup.exe` for yourself or choose all users with administrator approval. Choose the install folder and initial recording folder. The Start menu shortcut is checked by default. Desktop and PATH are optional. PATH lets you launch the GUI with `DUMMY-rec` in a new terminal. System PATH requires a folder under Program Files.
-- **Portable** â€” Save `DUMMY-rec.exe` in a writable folder and run it there. Settings and recordings stay beside it by default.
+- **Installer** — Run `DUMMY-rec-Setup.exe` for yourself or choose all users with administrator approval. Choose the install folder and initial recording folder. The Start menu shortcut is checked by default. Desktop and PATH are optional. PATH lets you launch the GUI with `DUMMY-rec` in a new terminal. System PATH requires a folder under Program Files.
+- **Portable** — Save `DUMMY-rec.exe` in a writable folder and run it there. Settings and recordings stay beside it by default.
 
 Installed copies keep `settings.json` and the default `Recordings\` under `%LOCALAPPDATA%\DUMMY-rec\` for each user. A custom recording folder applies to new profiles only. Uninstall from Windows **Installed apps** to leave that data intact. Portable settings stay separate.
 
@@ -45,18 +45,18 @@ At startup, DUMMY:rec offers to clean up eligible source tracks last modified mo
 
 ## Files and settings
 
-- **Settings â†’ Output settings** controls the folder and formats. Defaults are a 192 kbps MP3 mix and one 48 kHz stereo FLAC per source. WAV and Opus are also available.
+- **Settings → Output settings** controls the folder and formats. Defaults are a 192 kbps MP3 mix and one 48 kHz stereo FLAC per source. WAV and Opus are also available.
 - After an interruption, use **Recover** to export available audio. If source files are missing, **Partial recovery** lists them and asks before replacing them with silence. Original audio files are kept.
 
 ## Media splitting
 
-Select **one app as the only source**, then choose **Settings â†’ Output settings â†’ When media changes â†’ Split into separate files**. After **Stop**, DUMMY:rec exports a numbered mix file for each detected title or artist change. Titles appear in filenames and the local session log. Separate source tracks stay continuous. Choose **Add marker** to flag changes without splitting the mix.
+Select **one app as the only source**, then choose **Settings → Output settings → When media changes → Split into separate files**. After **Stop**, DUMMY:rec exports a numbered mix file for each detected title or artist change. Titles appear in filenames and the local session log. Separate source tracks stay continuous. Choose **Add marker** to flag changes without splitting the mix.
 
 DUMMY:rec checks Windows media metadata about once a second, so cuts can be late. Missing titles, identical title and artist pairs, or multiple playing sessions in one app can prevent splits. Manual markers never split files.
 
 ## Updates and privacy
 
-At startup, DUMMY:rec checks [GitHub Releases](https://github.com/tpskowski/DUMMY-rec/releases) at most once every 24 hours. Disable this in **Settings** or check manually under **? â†’ Check for updates**. When a newer stable version is available, the update dialog opens as soon as the recorder is idle. Choose **REMIND ME LATER** to dismiss it for this session or **SKIP VERSION** to ignore this release. The dot beside **?** reopens a dismissed offer.
+At startup, DUMMY:rec checks [GitHub Releases](https://github.com/tpskowski/DUMMY-rec/releases) at most once every 24 hours. Disable this in **Settings** or check manually under **? → Check for updates**. When a newer stable version is available, the update dialog opens as soon as the recorder is idle. Choose **REMIND ME LATER** to dismiss it for this session or **SKIP VERSION** to ignore this release. The dot beside **?** reopens a dismissed offer.
 
 Choose **UPDATE NOW** to download and verify the update. Installed copies run setup in the same folder for the same users. Approve the Windows permission prompt if asked. Portable copies replace the EXE and retain a backup until the new version opens. If you start recording during the download, choose **RESTART NOW** after export.
 
@@ -97,4 +97,4 @@ rustup component add rustfmt clippy
 
 All original DUMMY:rec code was generated by AI. The project claims no copyright in that code. To the extent the project holds any rights in its code or documentation, it grants permission under the [MIT License](LICENSE).
 
-Third-party components, including [EVA-UI](https://www.ff.bio/ui/evangelion) by Soham Waychal, fonts and Rust libraries, retain their own copyrights and licenses. See [Third-party notices](THIRD-PARTY-NOTICES.txt) or **? â†’ Third-party notices** in the app.
+Third-party components, including [EVA-UI](https://www.ff.bio/ui/evangelion) by Soham Waychal, fonts and Rust libraries, retain their own copyrights and licenses. See [Third-party notices](THIRD-PARTY-NOTICES.txt) or **? → Third-party notices** in the app.
