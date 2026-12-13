@@ -323,15 +323,18 @@ mod tests {
         }
         legacy["media_markers"] = true.into();
         fs::write(&path, legacy.to_string()).unwrap();
-        let (store, cfg) = Storage::load(&tmp.0, None, None).unwrap();
+        let (store, mut cfg) = Storage::load(&tmp.0, None, None).unwrap();
         assert!(
             cfg.auto_updates && cfg.cleanup_reminders && !cfg.show_mark && !cfg.onboarding_done
         );
         assert_eq!(cfg.theme, Settings::default().theme);
         assert_eq!(cfg.media_action, crate::project::MediaAction::Mark);
-        store.save(&cfg).unwrap();
-        let (_, migrated) = Storage::load(&tmp.0, None, None).unwrap();
-        assert_eq!(migrated.media_action, cfg.media_action);
+        for action in [cfg.media_action, crate::project::MediaAction::Split] {
+            cfg.media_action = action;
+            store.save(&cfg).unwrap();
+            let (_, migrated) = Storage::load(&tmp.0, None, None).unwrap();
+            assert_eq!(migrated.media_action, action);
+        }
         let mut duplicate = legacy.clone();
         duplicate["tracks"]
             .as_array_mut()
@@ -340,20 +343,14 @@ mod tests {
         let mut missing = legacy.clone();
         missing.as_object_mut().unwrap().remove("folder");
         legacy["kbps"] = 17.into();
-        for invalid in [duplicate, missing, legacy] {
-            let bytes = serde_json::to_vec(&invalid).unwrap();
+        for bytes in [duplicate, missing, legacy]
+            .iter()
+            .map(|v| serde_json::to_vec(v).unwrap())
+            .chain([b"broken".to_vec()])
+        {
             fs::write(&path, &bytes).unwrap();
             assert!(Storage::load(&tmp.0, None, None).is_err());
             assert_eq!(fs::read(&path).unwrap(), bytes);
         }
-    }
-
-    #[test]
-    fn invalid_portable_config_survives() {
-        let tmp = Temp::new();
-        let path = tmp.0.join("settings.json");
-        fs::write(&path, "broken").unwrap();
-        assert!(Storage::load(&tmp.0, None, None).is_err());
-        assert_eq!(fs::read_to_string(path).unwrap(), "broken");
     }
 }

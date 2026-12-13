@@ -64,9 +64,6 @@ impl Drop for Updates {
     }
 }
 
-#[cfg(test)]
-const NOTES: &str = "Fixture update highlights.\nAvailable offline.";
-#[cfg(not(test))]
 const NOTES: &str = include_str!(concat!(env!("OUT_DIR"), "/whats-new.txt"));
 
 fn show_notes(previous: Option<&str>, existing: bool, upgraded: bool) -> bool {

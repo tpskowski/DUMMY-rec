@@ -1310,7 +1310,7 @@ mod tests {
         assert!(!row.matches("discord"));
         assert_eq!(row.state(&app).0, "Completed");
         let (live, _) = project::Live::new(&app.settings);
-        live.directory.set(dir.clone()).unwrap();
+        live.directory.set(dir).unwrap();
         app.live = Some(live);
         assert_eq!(row.state(&app).0, "Recording");
         app.live = None;

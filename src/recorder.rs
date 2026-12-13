@@ -853,7 +853,7 @@ pub(crate) mod tests {
             installed: false,
         });
         app.test_backend = Some(|s, _| {
-            s.started("test".into(), 2);
+            s.started(2);
             s.status.connections.store(1, Relaxed);
             s.packet(Some(0), false, &signal(12000, 2));
             crate::session::tests::wait_for_stop(&s.status);
@@ -998,7 +998,7 @@ pub(crate) mod tests {
                     live,
                     events,
                     |s, _| {
-                        s.started("test".into(), 2);
+                        s.started(2);
                         s.status.connections.store(1, Relaxed);
                         s.packet(Some(0), false, &signal(12000, 2));
                         crate::session::tests::wait_for_stop(&s.status);
@@ -1840,7 +1840,6 @@ pub(crate) mod tests {
         let rows = frame(&mut app, &ctx, size, vec![]);
         let auto = if let Some(gpu) = crate::windows::nvidia_adapter() {
             assert!(rows.iter().any(|(s, _)| s.contains(&gpu.name)));
-            println!("Detected {} with {} bytes of VRAM", gpu.name, gpu.vram);
             "Auto (CUDA)"
         } else {
             "Auto (CPU)"
@@ -2121,10 +2120,9 @@ pub(crate) mod tests {
                 .iter()
                 .any(|(s, _)| s.contains("##") || s.contains("**") || s.contains("How to update"))
         );
-        assert!(
-            rows.iter()
-                .any(|(s, _)| s.contains("Fixture update highlights"))
-        );
+        let notes = include_str!(concat!(env!("OUT_DIR"), "/whats-new.txt"));
+        let first = notes.lines().next().unwrap();
+        assert!(rows.iter().any(|(s, _)| s == first), "{rows:?}");
         assert_eq!(app.settings.last_seen_version.as_deref(), Some("1.0.0"));
         assert!(!path.exists(), "showing notes must not acknowledge them");
         click(&mut app, &ctx, size, "GOT IT");

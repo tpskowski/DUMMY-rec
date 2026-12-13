@@ -3,6 +3,8 @@ mod activity;
 mod braid;
 mod discord;
 mod export;
+#[cfg(test)]
+mod highlights;
 mod onboarding;
 mod project;
 mod recorder;

@@ -215,13 +215,14 @@ pub fn choices() -> Result<Choices, String> {
 }
 
 pub fn capture_source(source: &mut Capture, key: Source) -> Result<(), String> {
-    source.started("Stereo".into(), 2);
+    source.started(2);
     with_com(|| {
         retry(
             source,
             |s| connect(s, &key),
             || thread::sleep(Duration::from_millis(350)),
-        )
+        );
+        Ok(())
     })
 }
 
@@ -229,7 +230,7 @@ pub(crate) fn retry(
     source: &mut Capture,
     mut open: impl FnMut(&mut Capture) -> AudioResult<()>,
     mut wait: impl FnMut(),
-) -> Result<(), String> {
+) {
     while !source.status.stopping() {
         let result = open(source);
         source.status.connected.store(false, Relaxed);
@@ -242,7 +243,6 @@ pub(crate) fn retry(
         };
         wait();
     }
-    Ok(())
 }
 
 type AudioResult<T> = Result<T, Box<dyn std::error::Error>>;

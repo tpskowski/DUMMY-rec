@@ -605,7 +605,7 @@ fn run(
     events: Events,
     backend: Backend,
     space: fn(&Path) -> io::Result<u64>,
-) -> session::Outcome {
+) -> Result<PathBuf, String> {
     capture(options, live, events, backend, space)?
         .expect("test capture was discarded")
         .export()
@@ -947,7 +947,7 @@ fn load_manifest(dir: &Path) -> io::Result<Manifest> {
 }
 
 #[cfg(test)]
-pub fn recover(dir: &Path) -> session::Outcome {
+pub fn recover(dir: &Path) -> Result<PathBuf, String> {
     prepare_recovery(Recovery {
         dir: dir.to_owned(),
         missing: MissingTracks::new(),

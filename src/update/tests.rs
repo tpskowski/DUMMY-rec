@@ -14,7 +14,7 @@ pub(super) fn release(tag: &str) -> Release {
     };
     let json = serde_json::json!({
         "id":73,"tag_name":tag,"html_url":format!("{REPO}/releases/tag/{tag}"),
-        "draft":false,"prerelease":false,"body":"Local release notes",
+        "draft":false,"prerelease":false,
         "assets":[asset(11,EXE),asset(12,SUM)]
     });
     decode(&serde_json::to_vec(&json).unwrap()).unwrap()

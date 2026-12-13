@@ -46,7 +46,7 @@ pub struct Status {
     pub history: History,
     pub clock: Option<Arc<crate::project::Clock>>,
     pub message: std::sync::Mutex<String>,
-    pub input: OnceLock<(String, u8)>,
+    pub channels: OnceLock<u8>,
     pub stop: Arc<AtomicBool>,
     pub added: u64,
     pub removed: OnceLock<u64>,
@@ -101,8 +101,8 @@ impl Capture {
         }
     }
 
-    pub fn started(&self, name: String, channels: u8) {
-        self.status.input.set((name, channels)).unwrap();
+    pub fn started(&self, channels: u8) {
+        self.status.channels.set(channels).unwrap();
     }
 
     // Device time is in 100 ns ticks. Follow sample counts through small clock jitter.
@@ -114,7 +114,7 @@ impl Capture {
             },
             _ => ticks,
         };
-        let stride = self.status.input.get().unwrap().1 as usize * 2;
+        let stride = *self.status.channels.get().unwrap() as usize * 2;
         let stamp = ticks
             .map(|t| (t as u128 * RATE as u128 / 10_000_000) as u64)
             .unwrap_or(self.end.max(self.status.added));
@@ -172,9 +172,6 @@ impl Capture {
     }
 }
 
-#[cfg(test)]
-pub type Outcome = Result<PathBuf, String>;
-
 pub fn reserve(root: &Path) -> io::Result<PathBuf> {
     fs::create_dir_all(root)?;
     let stamp = SystemTime::now()
@@ -190,16 +187,6 @@ pub fn reserve(root: &Path) -> io::Result<PathBuf> {
         }
     }
     unreachable!()
-}
-
-#[cfg(test)]
-pub fn capture_track(
-    pcm: &Path,
-    status: Arc<Status>,
-    backend: impl FnOnce(&mut Capture) -> Result<(), String> + Send + 'static,
-) -> Result<(), String> {
-    let file = File::create_new(pcm).map_err(|e| e.to_string())?;
-    capture_file(file, pcm, status, backend)
 }
 
 pub fn capture_file(
@@ -263,7 +250,7 @@ impl Writer<'_> {
         let mut pos = self.status.frames.load(Relaxed).max(self.status.added);
         while pos < target {
             let n = (target - pos).min(BLOCK as u64);
-            let stride = self.status.input.get().unwrap().1 as usize * 2;
+            let stride = *self.status.channels.get().unwrap() as usize * 2;
             self.file
                 .write_all(&[0; BLOCK * 4][..n as usize * stride])?;
             pos += n;
@@ -284,7 +271,7 @@ impl Writer<'_> {
             let finished = done();
             if let Ok(block) = reader.pop() {
                 self.silence_to(block.start)?;
-                let channels = self.status.input.get().unwrap().1 as usize;
+                let channels = *self.status.channels.get().unwrap() as usize;
                 let mut converted = [0; (BLOCK + 1) * 4];
                 let frames = block.render(channels, &mut converted);
                 let bytes = &converted[..frames * channels * 2];

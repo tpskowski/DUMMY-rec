@@ -435,11 +435,14 @@ impl Config {
             loop {
                 match child.try_wait() {
                     Ok(Some(status)) => {
-                        if !status.success() || !output.is_file() {
+                        if !status.success() {
                             return Err(io::Error::other(format!(
                                 "Whisper returned {status}. Check model and device. {}",
                                 diagnostic(&log)
                             )));
+                        }
+                        if !output.is_file() {
+                            return Err(io::Error::other("Whisper finished without a transcript."));
                         }
                         return Ok(true);
                     }
@@ -520,6 +523,94 @@ mod tests {
     use crate::session::tests::Temp;
 
     #[test]
+    fn whisper_process_publishes_only_complete_transcripts() {
+        let tmp = Temp::new();
+        let executable = tmp.0.join("faster-whisper-xxl.exe");
+        let build = Command::new("rustc")
+            .args(["--edition=2024", "tests/fixtures/whisper.rs", "-o"])
+            .arg(&executable)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let cfg = Config {
+            executable,
+            cuda: Some(false),
+            ..Default::default()
+        };
+        for mode in ["success", "failure", "missing", "cancel", "conflict"] {
+            let dir = tmp.0.join(mode);
+            fs::create_dir(&dir).unwrap();
+            let audio = dir.join("mix & source.mp3");
+            let dest = audio.with_extension("txt");
+            fs::write(&audio, mode).unwrap();
+            let cancel = AtomicBool::new(false);
+            let result = std::thread::scope(|scope| {
+                let worker = scope.spawn(|| cfg.run(&audio, &cancel));
+                if mode == "cancel" {
+                    let ready = audio.with_extension("ready");
+                    let start = Instant::now();
+                    while !ready.exists()
+                        && !worker.is_finished()
+                        && start.elapsed() < Duration::from_secs(10)
+                    {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    cancel.store(true, Relaxed);
+                    assert!(ready.exists());
+                }
+                worker.join().unwrap()
+            });
+            let folders: Vec<_> = fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.is_dir())
+                .collect();
+            assert_eq!(fs::read_to_string(&audio).unwrap(), mode);
+            assert_eq!(folders.len(), usize::from(mode == "conflict"));
+            match mode {
+                "success" => {
+                    result.unwrap();
+                    assert_eq!(fs::read_to_string(dest).unwrap(), "finished transcript");
+                }
+                "conflict" => {
+                    let saved = folders[0].join(dest.file_name().unwrap());
+                    assert!(
+                        result
+                            .unwrap_err()
+                            .to_string()
+                            .contains(&saved.display().to_string())
+                    );
+                    assert_eq!(fs::read_to_string(&dest).unwrap(), "user edits");
+                    // Retry while the recovery folder from the previous job still exists.
+                    fs::rename(&dest, dir.join("edited.txt")).unwrap();
+                    fs::write(&audio, "success").unwrap();
+                    cfg.run(&audio, &cancel).unwrap();
+                    assert_eq!(fs::read_to_string(dest).unwrap(), "finished transcript");
+                    assert_eq!(fs::read_to_string(saved).unwrap(), "completed");
+                }
+                "cancel" => {
+                    result.unwrap();
+                    assert!(!dest.exists());
+                }
+                _ => {
+                    let message = if mode == "missing" {
+                        "without a transcript"
+                    } else {
+                        "fixture transcription error"
+                    };
+                    let error = result.unwrap_err();
+                    assert!(error.to_string().contains(message), "{error}");
+                    assert!(!dest.exists());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn automatic_device_follows_hardware_and_respects_saved_choices() {
         assert_eq!(Config::default().cuda, None);
         let auto: Config = serde_json::from_str("{}").unwrap();
@@ -574,24 +665,5 @@ mod tests {
         }
         cfg.language = "unknown".into();
         assert!(cfg.command(audio, folder).is_err());
-    }
-
-    #[test]
-    fn preserve_existing_transcript_even_if_created_during_run() {
-        let temp = Temp::new();
-        let dest = temp.0.join("mix.txt");
-        let folder = reserve_folder(&dest).unwrap();
-        let output = folder.join("mix.txt");
-        fs::write(&output, "new").unwrap();
-        publish(&output, &dest).unwrap();
-        assert!(!output.exists());
-        assert_eq!(fs::read_to_string(&dest).unwrap(), "new");
-        fs::write(&dest, "edited").unwrap();
-        fs::write(&output, "completed").unwrap();
-        let error = publish(&output, &dest).unwrap_err();
-        assert!(error.to_string().contains(&output.display().to_string()));
-        assert_ne!(reserve_folder(&dest).unwrap(), folder);
-        assert_eq!(fs::read_to_string(output).unwrap(), "completed");
-        assert_eq!(fs::read_to_string(dest).unwrap(), "edited");
     }
 }

@@ -131,7 +131,7 @@ fn recovery_locks_and_pads_uneven_files_without_overwriting() {
 }
 
 fn fake(s: &mut session::Capture, key: Source) -> Result<(), String> {
-    s.started("Synthetic".into(), 2);
+    s.started(2);
     s.status.connections.fetch_add(1, Relaxed);
     let start = match key {
         Source::Input(_) => 0,
@@ -183,15 +183,61 @@ fn four_sources_default_exports_settings_and_mix_only() {
             .unwrap()
             .contains("marker")
     );
+    let original = fs::read(&mix).unwrap();
     restored.keep = false;
     restored.mix_format = Format::Opus;
     restored.save(&path).unwrap();
     let (live, events) = Live::new(&restored);
     live.clock.fixed_ticks.set(10_000_000).unwrap();
     let other = run(restored, live, events, fake, |_| Ok(u64::MAX)).unwrap();
-    assert!(other.exists() && mix.exists());
+    assert_ne!(mix, other);
+    assert!(other.exists());
+    assert_eq!(fs::read(mix).unwrap(), original);
     assert!(!other.with_file_name("01-Default microphone.flac").exists());
     assert!(!raw(other.parent().unwrap(), 0).exists());
+}
+
+#[test]
+fn bad_destination_prevents_capture() {
+    let temp = Temp::new();
+    let mut cfg = options(&temp);
+    cfg.folder = temp.0.join("file");
+    fs::write(&cfg.folder, b"keep").unwrap();
+    let (live, events) = Live::new(&cfg);
+    let result = capture(
+        cfg.clone(),
+        live.clone(),
+        events,
+        |_, _| panic!("capture started"),
+        |_| panic!("unexpected preflight"),
+    );
+    assert!(result.is_err());
+    assert!(live.directory.get().is_none());
+    assert_eq!(fs::read(cfg.folder).unwrap(), b"keep");
+}
+
+#[test]
+fn short_recording_flushes_even_without_a_full_mp3_frame() {
+    let temp = Temp::new();
+    let cfg = options(&temp);
+    let (live, events) = Live::new(&cfg);
+    live.clock.fixed_ticks.set(0).unwrap();
+    let path = run(
+        cfg,
+        live,
+        events,
+        |s, _| {
+            s.started(2);
+            s.status.connections.store(1, Relaxed);
+            s.packet(Some(0), false, &signal(479, 2));
+            Ok(())
+        },
+        |_| Ok(u64::MAX),
+    )
+    .unwrap();
+    let audio = decode(&path, 2);
+    assert!(audio.iter().any(|v| v.abs() > 0.1));
+    assert!((479..=479 + 3 * 1152).contains(&audio.len()));
 }
 
 #[test]
@@ -249,7 +295,7 @@ fn retry_after_unavailable_device_and_discord_restart() {
         live.clone(),
         rx,
         |s, key| {
-            s.started("Test".into(), 2);
+            s.started(2);
             let mut attempt = 0;
             windows::retry(
                 s,
@@ -277,7 +323,8 @@ fn retry_after_unavailable_device_and_discord_restart() {
                     Ok(())
                 },
                 || {},
-            )
+            );
+            Ok(())
         },
         |_| Ok(u64::MAX),
     )
@@ -303,10 +350,10 @@ fn missing_discord_is_silent_and_mic_gain_mute_are_sampled() {
         live.clone(),
         rx,
         |s, key| {
-            s.started("Test".into(), 2);
+            s.started(2);
             if key == Source::Discord {
                 let start = Instant::now();
-                return windows::retry(
+                windows::retry(
                     s,
                     |source| {
                         assert!(
@@ -318,6 +365,7 @@ fn missing_discord_is_silent_and_mic_gain_mute_are_sampled() {
                     },
                     || thread::sleep(Duration::from_millis(1)),
                 );
+                return Ok(());
             }
             s.status.connections.fetch_add(1, Relaxed);
             s.packet(Some(0), false, &signal(24000, 2));
@@ -369,7 +417,7 @@ fn discard_after_writer_failure_removes_session() {
             worker_live,
             events,
             |s, _| {
-                s.started("fixture".into(), 2);
+                s.started(2);
                 s.packet(Some(0), false, &signal(480, 2));
                 wait_for_stop(&s.status);
                 Err("simulated device failure while draining".into())
@@ -667,18 +715,6 @@ fn recover_split_mp3_and_decode_both_parts() {
 }
 
 #[test]
-fn old_media_marker_setting_migrates_and_split_roundtrips() {
-    let mut json = serde_json::to_value(Settings::default()).unwrap();
-    json.as_object_mut().unwrap().remove("media_action");
-    json["media_markers"] = true.into();
-    let mut cfg: Settings = serde_json::from_value(json).unwrap();
-    assert_eq!(cfg.media_action, MediaAction::Mark);
-    cfg.media_action = MediaAction::Split;
-    let saved: Settings = serde_json::from_value(serde_json::to_value(cfg).unwrap()).unwrap();
-    assert_eq!(saved.media_action, MediaAction::Split);
-}
-
-#[test]
 fn split_titles_follow_the_new_segment_and_survive_recovery() {
     let temp = Temp::new();
     let dir = &temp.0;
@@ -760,7 +796,7 @@ fn changing_sources_preserves_audio_timing_and_mix_gain() {
             worker,
             events,
             |s, source| {
-                s.started("Test".into(), 2);
+                s.started(2);
                 let sample = if source == Source::Discord {
                     6000i16
                 } else {
@@ -973,7 +1009,7 @@ fn recovery_scan_names_missing_tracks_and_keeps_prior_folder_retries() {
         scan_recovery(&other, vec![dir.clone()]).ready,
         vec![full.clone()]
     );
-    assert_eq!(scan_recovery(&temp.0, vec![dir.clone()]).ready, vec![full]);
+    assert_eq!(scan_recovery(&temp.0, vec![dir]).ready, vec![full]);
 }
 
 #[test]

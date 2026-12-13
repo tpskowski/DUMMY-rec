@@ -67,10 +67,21 @@ pub fn publish(
     Ok(())
 }
 
-#[cfg(test)]
-pub fn encode(pcm: File, mp3: File, channels: u8) -> Result<(), Error> {
-    let len = pcm.metadata()?.len();
-    mp3_encode(pcm, mp3, channels, 128, len)
+#[test]
+fn encoder_failure_removes_partial_output_and_preserves_pcm() {
+    use std::fs;
+    let temp = crate::session::tests::Temp::new();
+    let pcm = temp.0.join("source.pcm");
+    let out = temp.0.join("mix.mp3");
+    fs::write(&pcm, b"unchanged").unwrap();
+    let err = publish(&pcm, &out, |_, mut file| {
+        file.write_all(b"partial")?;
+        Err("injected failure".into())
+    })
+    .unwrap_err();
+    assert!(err.to_string().contains("injected failure"));
+    assert!(!out.exists());
+    assert_eq!(fs::read(pcm).unwrap(), b"unchanged");
 }
 
 fn mp3_encode(
