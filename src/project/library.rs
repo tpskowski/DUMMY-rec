@@ -39,6 +39,7 @@ pub struct Entry {
     pub complete: bool,
     pub mix_error: Option<String>,
     pub audio: Vec<Audio>,
+    pub cleaned_transcripts: Vec<PathBuf>,
     // A complete inventory is required before offering to recycle a folder.
     pub inventory: Option<Vec<(String, u64, u64)>>,
     pub bytes: u64,
@@ -255,6 +256,7 @@ fn inspect(dir: &Path) -> io::Result<Entry> {
         ));
     }
     let mut audio = Vec::new();
+    let mut cleaned_transcripts = Vec::new();
     let mut premix = 0;
     let mut unmixed = 0;
     if m.complete {
@@ -320,6 +322,10 @@ fn inspect(dir: &Path) -> io::Result<Entry> {
                             && fs::read(&file).is_ok_and(|data| data == name.as_bytes()) =>
                     {
                         expected.insert(marker);
+                        let transcript = path.with_extension("txt");
+                        if plain(&transcript, false).is_ok() {
+                            cleaned_transcripts.push(transcript);
+                        }
                         continue;
                     }
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -404,6 +410,7 @@ fn inspect(dir: &Path) -> io::Result<Entry> {
         complete: m.complete,
         mix_error: if m.complete { None } else { export_error(dir) },
         audio,
+        cleaned_transcripts,
         bytes,
         inventory: safe.then_some(files),
     })
@@ -794,13 +801,21 @@ mod tests {
         assert!(before.audio.iter().all(|a| !a.transcript));
         let text = dir.join("002 - Second.txt");
         fs::write(&text, "edited").unwrap();
+        let source = dir.join("01-Browser.txt");
+        fs::write(&source, "source edits").unwrap();
         assert!(verified(&before).is_err());
         let after = inspect(&dir).unwrap();
         assert!(after.audio[1].transcript);
         assert!(!after.audio[0].transcript);
         assert!(after.inventory.is_none());
         scan(&root.0).unwrap().cleanup_plan().run().unwrap();
+        let cleaned = inspect(&dir).unwrap();
+        assert!(cleaned.audio.iter().all(|a| a.mix && a.bytes.is_some()));
+        assert!(cleaned.audio[1].transcript);
+        assert!(cleaned.inventory.is_none());
         assert_eq!(fs::read_to_string(text).unwrap(), "edited");
+        assert_eq!(fs::read_to_string(&source).unwrap(), "source edits");
+        assert_eq!(cleaned.cleaned_transcripts, [source]);
     }
 
     #[test]

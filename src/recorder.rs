@@ -2090,6 +2090,7 @@ pub(crate) mod tests {
 
     #[test]
     fn upgrade_highlights_once_per_profile_without_network() {
+        const NOTES: &str = "New feature\nAnother improvement";
         let temp = crate::session::tests::Temp::new();
         let mut app = fixture();
         let path = temp.0.join("settings.json");
@@ -2100,7 +2101,7 @@ pub(crate) mod tests {
         });
         app.settings.auto_updates = false;
         app.settings.onboarding_done = false;
-        app.init_release_notes(false);
+        app.init_release_notes_with(false, NOTES);
         assert!(!app.updates.popup_open());
         assert_eq!(
             app.settings.last_seen_version.as_deref(),
@@ -2108,37 +2109,35 @@ pub(crate) mod tests {
         );
         app.settings.onboarding_done = true;
         app.settings.last_seen_version = Some("1.0.0".into());
-        app.init_release_notes(false);
+        app.init_release_notes_with(true, "");
+        assert!(!app.updates.popup_open(), "upgrade without release notes");
+        assert_eq!(app.settings.last_seen_version.as_deref(), Some("1.0.0"));
+        app.init_release_notes_with(false, NOTES);
         let ctx = Context::default();
         app.settings.theme.apply(&ctx);
         let size = vec2(420., 350.);
         frame(&mut app, &ctx, size, vec![]);
         let rows = frame(&mut app, &ctx, size, vec![]);
         assert!(rows.iter().any(|(s, _)| s.contains("What's new")));
-        assert!(
-            !rows
-                .iter()
-                .any(|(s, _)| s.contains("##") || s.contains("**") || s.contains("How to update"))
-        );
-        let notes = include_str!(concat!(env!("OUT_DIR"), "/whats-new.txt"));
-        let first = notes.lines().next().unwrap();
-        assert!(rows.iter().any(|(s, _)| s == first), "{rows:?}");
+        for line in NOTES.lines() {
+            assert!(rows.iter().any(|(s, _)| s == line), "{rows:?}");
+        }
         assert_eq!(app.settings.last_seen_version.as_deref(), Some("1.0.0"));
         assert!(!path.exists(), "showing notes must not acknowledge them");
         click(&mut app, &ctx, size, "GOT IT");
         assert!(!app.updates.popup_open());
         app.settings = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        app.init_release_notes(true);
+        app.init_release_notes_with(true, NOTES);
         assert!(!app.updates.popup_open());
         app.settings.last_seen_version = None;
-        app.init_release_notes(false);
+        app.init_release_notes_with(false, NOTES);
         assert!(app.updates.popup_open(), "legacy profile");
         app.settings.last_seen_version = Some("99.0.0".into());
-        app.init_release_notes(true);
+        app.init_release_notes_with(true, NOTES);
         assert!(!app.updates.popup_open(), "downgrade");
         app.settings.last_seen_version = None;
         app.settings.onboarding_done = false;
-        app.init_release_notes(true);
+        app.init_release_notes_with(true, NOTES);
         assert!(app.updates.popup_open(), "upgrade flag");
         assert!(!app.updates.checking());
     }

@@ -413,6 +413,9 @@ impl Config {
     }
 
     pub fn run(&self, audio: &Path, cancel: &AtomicBool) -> io::Result<()> {
+        if cancel.load(Relaxed) {
+            return Ok(());
+        }
         let dest = audio.with_extension("txt");
         if dest.try_exists()? {
             return Err(io::Error::other(
@@ -426,6 +429,9 @@ impl Config {
         let result = (|| {
             let mut cmd = self.command(audio, &folder)?;
             cmd.stderr(File::create_new(&log)?);
+            if cancel.load(Relaxed) {
+                return Ok(false);
+            }
             let mut child = cmd.spawn().map_err(|e| {
                 io::Error::other(format!(
                     "Cannot start Faster Whisper XXL. Check Settings ({e})"
@@ -521,6 +527,20 @@ fn diagnostic(path: &Path) -> String {
 mod tests {
     use super::*;
     use crate::session::tests::Temp;
+
+    #[test]
+    fn cancelled_before_launch_skips_missing_whisper_and_leaves_no_files() {
+        let tmp = Temp::new();
+        let cfg = Config {
+            executable: tmp.0.join("faster-whisper-xxl.exe"),
+            ..Default::default()
+        };
+        let audio = tmp.0.join("mix.mp3");
+        fs::write(&audio, "original").unwrap();
+        cfg.run(&audio, &AtomicBool::new(true)).unwrap();
+        assert_eq!(fs::read_to_string(audio).unwrap(), "original");
+        assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 1);
+    }
 
     #[test]
     fn whisper_process_publishes_only_complete_transcripts() {

@@ -21,7 +21,7 @@ pub struct Updates {
     worker: Option<thread::JoinHandle<Result<Response>>>,
     available: Option<Release>,
     staged: Option<install::Prepared>,
-    whats_new: bool,
+    whats_new: Option<&'static str>,
     progress: Option<Arc<AtomicUsize>>,
     status: String,
     popup: bool,
@@ -32,7 +32,7 @@ pub struct Updates {
 
 impl Updates {
     pub(crate) fn popup_open(&self) -> bool {
-        self.whats_new || (self.popup && self.available.is_some())
+        self.whats_new.is_some() || (self.popup && self.available.is_some())
     }
 
     fn run(&mut self, work: impl FnOnce() -> Result<Response> + Send + 'static) {
@@ -67,9 +67,6 @@ impl Drop for Updates {
 const NOTES: &str = include_str!(concat!(env!("OUT_DIR"), "/whats-new.txt"));
 
 fn show_notes(previous: Option<&str>, existing: bool, upgraded: bool) -> bool {
-    if NOTES.is_empty() {
-        return false;
-    }
     match previous {
         Some(v) => semver::Version::parse(v)
             .is_ok_and(|old| old < semver::Version::parse(CURRENT).unwrap()),
@@ -79,22 +76,28 @@ fn show_notes(previous: Option<&str>, existing: bool, upgraded: bool) -> bool {
 
 impl App {
     pub(crate) fn init_release_notes(&mut self, upgraded: bool) {
+        self.init_release_notes_with(upgraded, NOTES);
+    }
+
+    pub(crate) fn init_release_notes_with(&mut self, upgraded: bool, notes: &'static str) {
         if self.storage.is_err() {
             return;
         }
-        self.updates.whats_new = show_notes(
-            self.settings.last_seen_version.as_deref(),
-            self.settings.onboarding_done,
-            upgraded,
-        );
-        if !self.updates.whats_new && self.settings.last_seen_version.is_none() {
+        self.updates.whats_new = (!notes.is_empty()
+            && show_notes(
+                self.settings.last_seen_version.as_deref(),
+                self.settings.onboarding_done,
+                upgraded,
+            ))
+        .then_some(notes);
+        if self.updates.whats_new.is_none() && self.settings.last_seen_version.is_none() {
             // New profiles persist the baseline with the onboarding choices.
             self.settings.last_seen_version = Some(CURRENT.into());
             self.dirty |= self.settings.onboarding_done;
         }
     }
 
-    fn release_notes(&mut self, ctx: &egui::Context) {
+    fn release_notes(&mut self, ctx: &egui::Context, notes: &str) {
         if self.wizard.is_some() || self.close_error.is_some() {
             return;
         }
@@ -106,7 +109,7 @@ impl App {
             egui::ScrollArea::vertical()
                 .max_height((ctx.content_rect().height() - 165.).max(90.))
                 .show(ui, |ui| {
-                    for line in NOTES.lines() {
+                    for line in notes.lines() {
                         ui.horizontal_top(|ui| {
                             ui.colored_label(theme.palette().accent, "•");
                             ui.add(egui::Label::new(line).wrap());
@@ -119,7 +122,7 @@ impl App {
                 .clicked()
         });
         if modal.inner || modal.should_close() {
-            self.updates.whats_new = false;
+            self.updates.whats_new = None;
         }
         // Dismissing the modal without acknowledgement keeps it for next launch.
         if modal.inner {
@@ -152,7 +155,7 @@ impl App {
     }
     fn update_idle(&self) -> bool {
         !self.close
-            && !self.updates.whats_new
+            && self.updates.whats_new.is_none()
             && self.failures.is_empty()
             && !self.updates.restarting
             && self.job.is_none()
@@ -280,8 +283,8 @@ impl App {
     }
 
     pub(crate) fn update_popup(&mut self, ctx: &egui::Context) {
-        if self.updates.whats_new {
-            self.release_notes(ctx);
+        if let Some(notes) = self.updates.whats_new {
+            self.release_notes(ctx, notes);
             return;
         }
         if !self.updates.popup {

@@ -151,13 +151,14 @@ impl Entry {
 
 impl App {
     pub(crate) fn recordings_window(&mut self, ctx: &Context) {
-        if !self.recordings.open && !self.recordings.startup && self.recordings.task.is_none() {
+        if !self.recordings.open && !self.recordings.startup && self.recordings.error.is_empty() {
             return;
         }
         let mut browser = std::mem::take(&mut self.recordings);
         if !browser.open {
             if !browser.error.is_empty() {
                 self.notice = std::mem::take(&mut browser.error);
+                ctx.request_repaint();
             }
             if browser.startup {
                 browser.startup_prompt(self, ctx);
@@ -362,8 +363,12 @@ impl Browser {
             .name("recording action".into())
             .spawn(move || match action {
                 Request::Transcribe(entry, path, config) => {
+                    let cancel = cancel.unwrap();
+                    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        return Ok(());
+                    }
                     let _guard = library::verified(&entry)?;
-                    config.run(&path, &cancel.unwrap())
+                    config.run(&path, &cancel)
                 }
                 Request::Cleanup(plan) => plan.run(),
                 Request::Open(path, folder) => library::open(&path, folder),
@@ -718,6 +723,21 @@ impl Browser {
     }
 }
 
+fn transcript_button(
+    ui: &mut Ui,
+    busy: bool,
+    path: &std::path::Path,
+    request: &mut Option<Request>,
+) {
+    if ui
+        .add_enabled(!busy, Button::new("Transcript"))
+        .on_hover_text("Open the existing .txt file")
+        .clicked()
+    {
+        *request = Some(Request::Open(path.with_extension("txt"), false));
+    }
+}
+
 fn details(
     app: &App,
     ui: &mut Ui,
@@ -832,13 +852,7 @@ fn details(
                 }
                 let config = &app.settings.transcription;
                 if audio.transcript {
-                    if ui
-                        .add_enabled(!busy, Button::new("Transcript"))
-                        .on_hover_text("Open the existing .txt file")
-                        .clicked()
-                    {
-                        *request = Some(Request::Open(audio.path.with_extension("txt"), false));
-                    }
+                    transcript_button(ui, busy, &audio.path, request);
                 } else {
                     let enabled = !busy
                         && config.valid_name()
@@ -870,6 +884,20 @@ fn details(
                             .on_hover_text(audio.path.display().to_string());
                     });
                 });
+            });
+        }
+    }
+    if !row.cleaned_transcripts.is_empty() {
+        ui.add_space(3.);
+        ui.colored_label(
+            theme.palette().accent,
+            RichText::new("TRANSCRIPTS FROM REMOVED TRACKS").strong(),
+        );
+        for path in &row.cleaned_transcripts {
+            ui.horizontal(|ui| {
+                transcript_button(ui, busy, path, request);
+                ui.add(Label::new(path.file_name().unwrap().to_string_lossy().as_ref()).truncate())
+                    .on_hover_text(path.display().to_string());
             });
         }
     }
@@ -979,6 +1007,26 @@ mod tests {
     use super::*;
     use crate::{recorder::tests::fixture, session::tests::Temp, theme::Theme};
     use std::{fs, time::Instant};
+
+    #[test]
+    fn failed_cleanup_reaches_recorder_after_startup_prompt_closes() {
+        let mut app = fixture();
+        let ctx = Context::default();
+        app.recordings.task = Some(thread::spawn(|| {
+            Err(io::Error::other("Cleanup incomplete"))
+        }));
+        let start = Instant::now();
+        while app.recordings.busy() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                app.poll_jobs(ui.ctx());
+                app.recordings_window(ui.ctx());
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(app.notice, "Cleanup incomplete");
+        assert!(app.recordings.error.is_empty());
+    }
 
     #[test]
     fn transcription_failure_stops_exit_even_with_library_closed() {
