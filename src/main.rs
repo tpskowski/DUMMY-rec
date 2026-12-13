@@ -11,6 +11,7 @@ mod session;
 mod spectrum;
 mod storage;
 mod theme;
+mod transcription;
 mod update;
 mod windows;
 
@@ -69,15 +70,24 @@ struct Scans {
     retry: Vec<PathBuf>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq)]
+enum SettingsTab {
+    #[default]
+    Ui,
+    Output,
+    Transcription,
+}
+
 struct App {
     updates: update::Updates,
     settings_open: bool,
+    settings_tab: SettingsTab,
     change: Option<SourceChange>,
     media: windows::media::Media,
     activity: activity::Activity,
     compact: bool,
     timeline_size: egui::Vec2,
-    last_source_count: usize,
+    source_fit: Option<(usize, f32)>,
     wizard: Option<onboarding::Wizard>,
     default_input: Option<String>,
     storage: Result<storage::Storage, String>,
@@ -117,11 +127,12 @@ impl App {
         let mut app = Self {
             updates: Default::default(),
             settings_open: false,
+            settings_tab: Default::default(),
             change: None,
             media: Default::default(),
             activity: Default::default(),
             compact: false,
-            last_source_count: 0,
+            source_fit: None,
             timeline_size: egui::vec2(820., 590.),
             wizard: (!settings.onboarding_done && storage.is_ok())
                 .then(|| onboarding::Wizard::new(&settings)),
@@ -500,47 +511,64 @@ impl App {
                     }
                 });
             });
+            ui.horizontal_wrapped(|ui| {
+                for (tab, label) in [
+                    (SettingsTab::Ui, "UI"),
+                    (SettingsTab::Output, "Output settings"),
+                    (SettingsTab::Transcription, "Transcription"),
+                ] {
+                    ui.selectable_value(&mut self.settings_tab, tab, label);
+                }
+            });
             ui.separator();
             egui::ScrollArea::vertical()
-                .id_salt("settings contents")
-                .max_height(height - 50.)
-                .show(ui, |ui| {
-                    self.theme_picker(ui);
-                    self.dirty |= ui
-                        .checkbox(
-                            &mut self.settings.auto_updates,
-                            "Automatically check GitHub for updates daily",
-                        )
-                        .changed();
-                    self.dirty |= ui
-                        .checkbox(
-                            &mut self.settings.cleanup_reminders,
-                            "Offer premix cleanup at startup",
-                        )
-                        .changed();
-                    self.dirty |= ui
-                        .checkbox(&mut self.settings.show_mark, "Show Mark button")
-                        .changed();
-                    let idle = self.job.is_none();
-                    if ui
-                        .add_enabled(idle, egui::Button::new("Edit favorites"))
-                        .clicked()
-                    {
-                        self.scan();
-                        self.mix_preview = None;
-                        self.wizard = Some(onboarding::Wizard::new(&self.settings));
+                .id_salt(("settings contents", self.settings_tab))
+                .auto_shrink([false, false])
+                .max_height(ui.available_height())
+                .show(ui, |ui| match self.settings_tab {
+                    SettingsTab::Ui => self.ui_settings(ui),
+                    SettingsTab::Output => {
+                        let idle = self.job.is_none();
+                        if !idle {
+                            ui.weak("Output settings are locked until the session ends.");
+                        }
+                        ui.add_enabled_ui(idle, |ui| self.output_settings(ui));
                     }
-                    ui.separator();
-                    ui.strong("Output settings");
-                    if !idle {
-                        ui.weak("Favorites and output settings are locked until the session ends.");
-                    }
-                    ui.add_enabled_ui(idle, |ui| self.output_settings(ui));
+                    SettingsTab::Transcription => self.transcription_settings(ui),
                 });
         });
         if modal.should_close() {
             self.wizard = None;
             self.settings_open = false;
+        }
+    }
+
+    fn ui_settings(&mut self, ui: &mut egui::Ui) {
+        self.theme_picker(ui);
+        self.dirty |= ui
+            .checkbox(
+                &mut self.settings.auto_updates,
+                "Automatically check GitHub for updates daily",
+            )
+            .changed();
+        self.dirty |= ui
+            .checkbox(
+                &mut self.settings.cleanup_reminders,
+                "Offer premix cleanup at startup",
+            )
+            .changed();
+        self.dirty |= ui
+            .checkbox(&mut self.settings.show_mark, "Show Mark button")
+            .changed();
+        let idle = self.job.is_none();
+        if ui
+            .add_enabled(idle, egui::Button::new("Edit favorites"))
+            .on_disabled_hover_text("Favorites are locked until the session ends.")
+            .clicked()
+        {
+            self.scan();
+            self.mix_preview = None;
+            self.wizard = Some(onboarding::Wizard::new(&self.settings));
         }
     }
 
@@ -728,6 +756,9 @@ impl App {
 
     fn poll_jobs(&mut self, ctx: &egui::Context) {
         self.poll_scans(ctx);
+        if let Some(error) = self.recordings.poll_task(ctx) {
+            self.failed(error);
+        }
         if ctx.input(|i| i.viewport().close_requested()) {
             if self.live.as_ref().is_some_and(|live| live.editable()) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -871,6 +902,7 @@ impl App {
         if self.live.is_none() {
             self.poll_previews(ui);
         }
+        let was_compact = self.compact;
         self.chrome(ui);
         egui::CentralPanel::default().show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.;
@@ -906,21 +938,16 @@ impl App {
                 ui.colored_label(ui.visuals().warn_fg_color, &self.notice);
             }
             self.session_feedback(ui);
-            let sources = egui::ScrollArea::vertical().show(ui, |ui| {
-                if !self.compact {
-                    ui.add_enabled_ui(self.job.is_none(), |ui| self.session_warnings(ui));
-                }
-                self.tracks(ui);
-            });
-            if !self.compact {
-                self.fit_sources(
-                    ui.ctx(),
-                    sources.content_size.y - sources.inner_rect.height(),
-                );
-            }
+            self.source_list(ui, was_compact != self.compact);
         });
         if self.confirm_exit {
             self.recording_exit_popup(ui.ctx());
+            return;
+        }
+        if self.close
+            && let Some(progress) = &self.recordings.progress
+        {
+            self.close = progress.wait_to_exit(ui.ctx());
             return;
         }
         if self.live.is_none()
@@ -930,10 +957,7 @@ impl App {
             let dismiss = egui::Modal::new(egui::Id::unique("session failure"))
                 .show(ctx, |ui| {
                     ui.set_width((ctx.content_rect().width() - 56.).min(480.));
-                    ui.colored_label(
-                        self.settings.theme.palette().alarm,
-                        "Recording or export failed",
-                    );
+                    ui.colored_label(self.settings.theme.palette().alarm, "Task failed");
                     egui::ScrollArea::vertical()
                         .max_height(ctx.content_rect().height() * 0.42)
                         .show(ui, |ui| {

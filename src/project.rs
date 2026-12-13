@@ -122,6 +122,11 @@ pub struct Settings {
     pub auto_updates: bool,
     #[serde(default = "checks_enabled")]
     pub cleanup_reminders: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::transcription::Config::disabled"
+    )]
+    pub transcription: crate::transcription::Config,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -151,6 +156,7 @@ impl Default for Settings {
             theme: Default::default(),
             auto_updates: true,
             cleanup_reminders: true,
+            transcription: Default::default(),
             skipped_version: None,
             last_seen_version: None,
             show_mark: false,

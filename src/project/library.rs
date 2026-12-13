@@ -25,6 +25,7 @@ pub struct Audio {
     pub path: PathBuf,
     pub bytes: Option<u64>,
     pub mix: bool,
+    pub transcript: bool,
     modified: Option<u64>,
 }
 
@@ -336,6 +337,7 @@ fn inspect(dir: &Path) -> io::Result<Entry> {
                 bytes += size.unwrap_or(0);
             }
             audio.push(Audio {
+                transcript: available && plain(&path.with_extension("txt"), false).is_ok(),
                 path,
                 bytes: size,
                 mix,
@@ -407,7 +409,7 @@ fn inspect(dir: &Path) -> io::Result<Entry> {
     })
 }
 
-fn verified(entry: &Entry) -> io::Result<File> {
+pub(crate) fn verified(entry: &Entry) -> io::Result<File> {
     plain(&entry.dir, true)?;
     let path = entry.dir.join("session.lock");
     plain(&path, false)?;
@@ -604,11 +606,12 @@ pub fn recycle(entry: &Entry, send: impl FnOnce(&Path) -> io::Result<()>) -> io:
 pub fn open(path: &Path, folder: bool) -> io::Result<()> {
     plain(path, folder)?;
     if !folder
+        && path.extension().is_none_or(|ext| ext != "txt")
         && !Format::ALL
             .iter()
             .any(|f| path.extension().is_some_and(|ext| ext == f.ext()))
     {
-        return Err(io::Error::other("Unsupported audio file"));
+        return Err(io::Error::other("Unsupported recording file"));
     }
     crate::windows::open_path(path)
 }
@@ -781,6 +784,23 @@ mod tests {
         assert_eq!(rescanned.unmixed, 1);
         assert!(dir.join("01-Browser.wav").exists());
         assert!(!dir.join(marker_name("01-Browser.wav")).exists());
+    }
+
+    #[test]
+    fn transcripts_belong_to_individual_files_and_protect_edits() {
+        let root = Temp::new();
+        let dir = session(&root, 1797000000000);
+        let before = inspect(&dir).unwrap();
+        assert!(before.audio.iter().all(|a| !a.transcript));
+        let text = dir.join("002 - Second.txt");
+        fs::write(&text, "edited").unwrap();
+        assert!(verified(&before).is_err());
+        let after = inspect(&dir).unwrap();
+        assert!(after.audio[1].transcript);
+        assert!(!after.audio[0].transcript);
+        assert!(after.inventory.is_none());
+        scan(&root.0).unwrap().cleanup_plan().run().unwrap();
+        assert_eq!(fs::read_to_string(text).unwrap(), "edited");
     }
 
     #[test]

@@ -137,6 +137,7 @@ impl Storage {
         let mut runtime = cfg.clone();
         runtime.folder = self.folder(cfg);
         // Session manifests should contain only sources used in this recording.
+        runtime.transcription = Default::default();
         runtime.favorites.clear();
         runtime.recent.clear();
         runtime

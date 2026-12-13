@@ -5,6 +5,7 @@ use crate::{
         library::{self, Catalog, Entry},
     },
     theme::Action,
+    transcription::{self, Progress},
     windows,
 };
 use eframe::egui::{
@@ -29,6 +30,7 @@ pub(crate) struct Browser {
     catalog: Catalog,
     scan: Option<JoinHandle<io::Result<Catalog>>>,
     task: Option<JoinHandle<io::Result<()>>>,
+    pub(super) progress: Option<Progress>,
     query: String,
     visible: Vec<usize>,
     selected: Option<usize>,
@@ -48,6 +50,7 @@ enum Request {
     Rename(Entry, String),
     Delete(Entry),
     Recover(project::Recovery),
+    Transcribe(Entry, PathBuf, transcription::Config),
     Refresh,
 }
 
@@ -152,7 +155,6 @@ impl App {
             return;
         }
         let mut browser = std::mem::take(&mut self.recordings);
-        browser.poll_task(ctx);
         if !browser.open {
             if !browser.error.is_empty() {
                 self.notice = std::mem::take(&mut browser.error);
@@ -348,9 +350,21 @@ impl Browser {
             return;
         }
         self.error.clear();
+        let cancel = if let Request::Transcribe(_, path, _) = &action {
+            let progress = Progress::new(path);
+            let cancel = progress.cancel.clone();
+            self.progress = Some(progress);
+            Some(cancel)
+        } else {
+            None
+        };
         match thread::Builder::new()
             .name("recording action".into())
             .spawn(move || match action {
+                Request::Transcribe(entry, path, config) => {
+                    let _guard = library::verified(&entry)?;
+                    config.run(&path, &cancel.unwrap())
+                }
                 Request::Cleanup(plan) => plan.run(),
                 Request::Open(path, folder) => library::open(&path, folder),
                 Request::Rename(entry, name) => library::rename(&entry, &name),
@@ -358,7 +372,10 @@ impl Browser {
                 _ => unreachable!(),
             }) {
             Ok(task) => self.task = Some(task),
-            Err(e) => self.error = e.to_string(),
+            Err(e) => {
+                self.progress = None;
+                self.error = e.to_string();
+            }
         }
     }
 
@@ -379,8 +396,10 @@ impl Browser {
             .or_else(|| self.visible.first().copied());
     }
 
-    fn poll_task(&mut self, ctx: &Context) {
+    pub(super) fn poll_task(&mut self, ctx: &Context) -> Option<String> {
         if self.task.as_ref().is_some_and(|t| t.is_finished()) {
+            let transcribing = self.progress.take().is_some();
+            self.refresh = true;
             if let Err(e) = self
                 .task
                 .take()
@@ -388,13 +407,16 @@ impl Browser {
                 .join()
                 .unwrap_or_else(|_| Err(io::Error::other("Recording action failed")))
             {
+                if transcribing {
+                    return Some(format!("Transcription failed. {e}"));
+                }
                 self.error = e.to_string();
             }
-            self.refresh = true;
         }
         if self.task.is_some() {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
+        None
     }
 
     fn poll(&mut self, app: &App, ctx: &Context) {
@@ -530,6 +552,9 @@ impl Browser {
                 let path = self.root.display().to_string();
                 ui.add(Label::new(RichText::new(&path).weak()).truncate())
                     .on_hover_text(path);
+                if let Some(progress) = &self.progress {
+                    progress.show(ui);
+                }
                 if !self.error.is_empty() {
                     ui.colored_label(ui.visuals().error_fg_color, &self.error);
                 }
@@ -805,6 +830,39 @@ fn details(
                 {
                     *request = Some(Request::Open(audio.path.clone(), false));
                 }
+                let config = &app.settings.transcription;
+                if audio.transcript {
+                    if ui
+                        .add_enabled(!busy, Button::new("Transcript"))
+                        .on_hover_text("Open the existing .txt file")
+                        .clicked()
+                    {
+                        *request = Some(Request::Open(audio.path.with_extension("txt"), false));
+                    }
+                } else {
+                    let enabled = !busy
+                        && config.valid_name()
+                        && audio.bytes.is_some_and(|n| n > 0)
+                        && !app.close
+                        && !app.updates.restarting;
+                    let hint = if !config.valid_name() {
+                        "Choose Faster Whisper XXL in Settings → Transcription."
+                    } else {
+                        "Requires an available audio file and no other library task."
+                    };
+                    if ui
+                        .add_enabled(enabled, Button::new("Transcribe"))
+                        .on_disabled_hover_text(hint)
+                        .on_hover_text("Save a .txt transcript beside this file")
+                        .clicked()
+                    {
+                        *request = Some(Request::Transcribe(
+                            row.clone(),
+                            audio.path.clone(),
+                            config.clone(),
+                        ));
+                    }
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.weak(audio.bytes.map(size).unwrap_or_else(|| "Missing".into()));
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -921,6 +979,49 @@ mod tests {
     use super::*;
     use crate::{recorder::tests::fixture, session::tests::Temp, theme::Theme};
     use std::{fs, time::Instant};
+
+    #[test]
+    fn transcription_failure_stops_exit_even_with_library_closed() {
+        let mut app = fixture();
+        let ctx = Context::default();
+        app.recordings.progress = Some(Progress::new(std::path::Path::new("mix.mp3")));
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.recordings.task = Some(thread::spawn(move || {
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            Err(io::Error::other(
+                "Copy the completed transcript from backup.txt",
+            ))
+        }));
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .get_mut(&ViewportId::ROOT)
+            .unwrap()
+            .events
+            .push(egui::ViewportEvent::Close);
+        let mut out = ctx.run_ui(input, |ui| app.poll_jobs(ui.ctx()));
+        out.textures_delta.clear();
+        assert!(
+            out.viewport_output[&ViewportId::ROOT]
+                .commands
+                .contains(&ViewportCommand::CancelClose)
+        );
+        assert!(app.close);
+        tx.send(()).unwrap();
+        let start = Instant::now();
+        while app.recordings.busy() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            let mut out = ctx.run_ui(Default::default(), |ui| app.poll_jobs(ui.ctx()));
+            out.textures_delta.clear();
+            assert!(
+                !out.viewport_output[&ViewportId::ROOT]
+                    .commands
+                    .contains(&ViewportCommand::Close)
+            );
+        }
+        assert!(!app.close && app.recordings.progress.is_none());
+        assert!(app.failures[0].contains("backup.txt"));
+    }
 
     #[test]
     fn startup_choices_are_explicit_and_opt_out_persists() {
