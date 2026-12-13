@@ -202,7 +202,7 @@ mod tests {
             .iter()
             .map(|s| {
                 let capture = Capture::preview(s.clone());
-                capture.started("test".into(), 2);
+                capture.started(2);
                 capture
             })
             .collect();

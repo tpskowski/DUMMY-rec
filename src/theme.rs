@@ -529,46 +529,54 @@ impl crate::App {
         egui::Window::new("About DUMMY:rec")
             .collapsible(false)
             .open(&mut open)
-            .default_size([450., 390.])
-            .vscroll(true)
+            .default_width(450.)
+            .resizable([true, false])
+            // Give the scroll area the full viewport budget, then shrink to its contents.
+            .min_height(ui.ctx().content_rect().height())
             .show(ui.ctx(), |ui| {
-                ui.spacing_mut().item_spacing.y = 6.;
-                ui.horizontal(|ui| {
-                    ui.colored_label(
-                        ui.visuals().warn_fg_color,
-                        egui::RichText::new(concat!("Version ", env!("CARGO_PKG_VERSION")))
-                            .strong(),
-                    );
-                    ui.separator();
-                    ui.hyperlink("https://github.com/tpskowski/DUMMY-rec");
-                });
-                ui.separator();
-                self.update_controls(ui);
-                ui.separator();
-                ui.heading("Projects");
-                for (category, projects) in [
-                    ("Interface", "EVA-UI by Soham Waychal, egui, eframe, Glow"),
-                    ("Audio capture", "wasapi, rtrb"),
-                    ("Encoding", "audio2mp3-core, rusty_flac, opus-pure"),
-                    ("Windows", "windows, windows-sys"),
-                    ("Settings", "serde, serde_json"),
-                    ("Updates", "semver, Windows WinHTTP and CNG"),
-                ] {
-                    ui.horizontal_top(|ui| {
-                        ui.add_sized(
-                            [100., 18.],
-                            egui::Label::new(egui::RichText::new(category).weak()),
-                        );
-                        ui.add(egui::Label::new(projects).wrap());
-                    });
-                }
-                ui.separator();
-                ui.collapsing("DUMMY:rec · MIT License", |ui| {
-                    ui.add(egui::Label::new(include_str!("../LICENSE")).wrap());
-                });
-                ui.collapsing("Third-party notices", third_party_notices);
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, true])
+                    .content_margin(0.)
+                    .show(ui, |ui| self.about_contents(ui));
             });
         ui.data_mut(|d| d.insert_temp(id, open));
+    }
+
+    fn about_contents(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.y = 6.;
+        ui.horizontal(|ui| {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                egui::RichText::new(concat!("Version ", env!("CARGO_PKG_VERSION"))).strong(),
+            );
+            ui.separator();
+            ui.hyperlink("https://github.com/tpskowski/DUMMY-rec");
+        });
+        ui.separator();
+        self.update_controls(ui);
+        ui.separator();
+        ui.heading("Projects");
+        for (category, projects) in [
+            ("Interface", "EVA-UI by Soham Waychal, egui, eframe, Glow"),
+            ("Audio capture", "wasapi, rtrb"),
+            ("Encoding", "audio2mp3-core, rusty_flac, opus-pure"),
+            ("Windows", "windows, windows-sys"),
+            ("Settings", "serde, serde_json"),
+            ("Updates", "semver, Windows WinHTTP and CNG"),
+        ] {
+            ui.horizontal_top(|ui| {
+                ui.add_sized(
+                    [100., 18.],
+                    egui::Label::new(egui::RichText::new(category).weak()),
+                );
+                ui.add(egui::Label::new(projects).wrap());
+            });
+        }
+        ui.separator();
+        ui.collapsing("DUMMY:rec · MIT License", |ui| {
+            ui.add(egui::Label::new(include_str!("../LICENSE")).wrap());
+        });
+        ui.collapsing("Third-party notices", third_party_notices);
     }
 }
 

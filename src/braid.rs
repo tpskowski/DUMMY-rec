@@ -1,4 +1,4 @@
-// Spectral Braid (waveform-lab design 02). Store only three display levels per
+// Spectral Braid (docs/archive/waveform-lab design 02). Store only three display levels per
 // 50 ms interval, independently of the raw stereo ring for the mix equalizer.
 use crate::session::{BIN_FRAMES, RATE, VISIBLE_BINS};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};

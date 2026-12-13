@@ -11,6 +11,43 @@ mod discovery;
 mod recordings;
 pub use recordings::{open_path, recycle_folder};
 
+pub struct NvidiaAdapter {
+    pub name: String,
+    pub vram: usize,
+}
+
+pub fn nvidia_adapter() -> Option<&'static NvidiaAdapter> {
+    use ::windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    use std::sync::OnceLock;
+    static ADAPTER: OnceLock<Option<NvidiaAdapter>> = OnceLock::new();
+    ADAPTER
+        .get_or_init(|| {
+            // DXGI also enumerates GPUs without an attached monitor on hybrid laptops.
+            // SAFETY: the factory and adapters own their COM handles throughout enumeration.
+            unsafe {
+                let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+                for index in 0.. {
+                    let adapter = factory.EnumAdapters1(index).ok()?;
+                    if let Ok(desc) = adapter.GetDesc1()
+                        && desc.VendorId == 0x10de
+                    {
+                        let name = desc
+                            .Description
+                            .split(|&c| c == 0)
+                            .next()
+                            .unwrap_or_default();
+                        return Some(NvidiaAdapter {
+                            name: String::from_utf16_lossy(name),
+                            vram: desc.DedicatedVideoMemory,
+                        });
+                    }
+                }
+                None
+            }
+        })
+        .as_ref()
+}
+
 /// Work area excludes the taskbar. Windows uses physical pixels, egui uses points.
 pub fn work_area(outer: eframe::egui::Rect, scale: f32) -> Option<std::ops::Range<f32>> {
     use windows_sys::Win32::{Foundation::RECT, Graphics::Gdi::*};
@@ -35,11 +72,25 @@ pub fn work_area(outer: eframe::egui::Rect, scale: f32) -> Option<std::ops::Rang
 }
 
 pub fn browse_program() -> Result<Option<PathBuf>, String> {
+    pick_executable(
+        "Find a program on this computer",
+        "Programs (*.exe)\0*.exe\0\0",
+    )
+}
+
+pub fn browse_whisper() -> Result<Option<PathBuf>, String> {
+    pick_executable(
+        "Select Faster Whisper XXL",
+        "Faster Whisper XXL\0faster-whisper-xxl.exe\0\0",
+    )
+}
+
+fn pick_executable(title: &str, filter: &str) -> Result<Option<PathBuf>, String> {
     use std::{ffi::OsString, os::windows::ffi::OsStringExt};
     use windows_sys::Win32::UI::{Controls::Dialogs::*, Input::KeyboardAndMouse::GetActiveWindow};
     let mut path = vec![0u16; 32768];
-    let filter: Vec<u16> = "Programs (*.exe)\0*.exe\0\0".encode_utf16().collect();
-    let title: Vec<u16> = "Find a program on this computer\0".encode_utf16().collect();
+    let filter: Vec<u16> = filter.encode_utf16().collect();
+    let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
     // SAFETY: the dialog is synchronous, owned by the active UI thread, and
     // the buffers and terminated strings live across the entire call.
     unsafe {
@@ -48,6 +99,7 @@ pub fn browse_program() -> Result<Option<PathBuf>, String> {
             hwndOwner: GetActiveWindow(),
             lpstrTitle: title.as_ptr(),
             lpstrFilter: filter.as_ptr(),
+            nFilterIndex: 1,
             lpstrFile: path.as_mut_ptr(),
             nMaxFile: path.len() as u32,
             Flags: OFN_FILEMUSTEXIST
@@ -163,13 +215,14 @@ pub fn choices() -> Result<Choices, String> {
 }
 
 pub fn capture_source(source: &mut Capture, key: Source) -> Result<(), String> {
-    source.started("Stereo".into(), 2);
+    source.started(2);
     with_com(|| {
         retry(
             source,
             |s| connect(s, &key),
             || thread::sleep(Duration::from_millis(350)),
-        )
+        );
+        Ok(())
     })
 }
 
@@ -177,7 +230,7 @@ pub(crate) fn retry(
     source: &mut Capture,
     mut open: impl FnMut(&mut Capture) -> AudioResult<()>,
     mut wait: impl FnMut(),
-) -> Result<(), String> {
+) {
     while !source.status.stopping() {
         let result = open(source);
         source.status.connected.store(false, Relaxed);
@@ -190,7 +243,6 @@ pub(crate) fn retry(
         };
         wait();
     }
-    Ok(())
 }
 
 type AudioResult<T> = Result<T, Box<dyn std::error::Error>>;

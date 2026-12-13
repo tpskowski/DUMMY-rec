@@ -423,12 +423,12 @@ fn start_setup(stage: &str, command: &mut Command, timeout: u32) -> Result<()> {
 
 // Only the portable rollback helper waits indefinitely. It must never
 // replace or roll back an executable while the new process is still live.
-fn start_confirmed(stage: &str, command: &mut Command) -> Result<()> {
+fn start_confirmed(stage: &str, command: &mut Command) -> Result<std::process::Child> {
     let ready = create_event(stage)?;
     let child = command.spawn().map_err(io)?;
     let outcome = wait_for_ready(&ready, &child, INFINITE);
     if outcome == WAIT_OBJECT_0 {
-        Ok(())
+        Ok(child)
     } else if outcome == WAIT_OBJECT_0 + 1 {
         Err("The updated recorder exited before startup completed.".into())
     } else {
@@ -470,7 +470,7 @@ fn apply(exe: &Path, args: &[String]) -> Result<()> {
     let target = dir.parent().ok_or("Invalid install location.")?.join(EXE);
     wait_for_exit(args[1].parse().map_err(|_| "Invalid process.")?)?;
     let result = replace(dir, &target, &tag[1..], &args[3], || {
-        start_confirmed(name, Command::new(&target).args(["--updated", name]))
+        start_confirmed(name, Command::new(&target).args(["--updated", name])).map(drop)
     });
     if let Err(error) = result {
         // Only launch the known original on failure, never a suspect image.
@@ -610,14 +610,27 @@ mod tests {
         assert!(setup_command(&home, &folder.0).is_err());
     }
 
+    fn startup_fixture(exe: &Path) -> Command {
+        let mut command = Command::new(exe);
+        command
+            .args([
+                "--ignored",
+                "--exact",
+                "update::install::tests::startup_child",
+            ])
+            .env_remove("DUMMY_REC_DELAY_SETUP")
+            .env_remove("DUMMY_REC_TEST_READY")
+            .stdout(std::process::Stdio::null());
+        command
+    }
+
     #[test]
     fn setup_cancellation_keeps_recorder_and_removes_temporary_files() {
         let temp = Temp::new();
         let folder = Folder(new_folder(&temp.0).unwrap());
         let path = folder.0.join(SETUP);
         fs::write(&path, b"fixture").unwrap();
-        let mut command = Command::new(env::current_exe().unwrap());
-        command.args(["--exact", "update::install::tests::startup_child"]);
+        let command = startup_fixture(&env::current_exe().unwrap());
         let setup = Setup {
             _candidate: locked(&path).unwrap().0,
             folder,
@@ -632,10 +645,8 @@ mod tests {
         let t = Temp::new();
         let folder = Folder(new_folder(&t.0).unwrap());
         let stage = folder.0.file_name().unwrap().to_str().unwrap();
-        let mut child = Command::new(env::current_exe().unwrap());
-        child
-            .args(["--exact", "update::install::tests::startup_child"])
-            .env("DUMMY_REC_DELAY_SETUP", "1");
+        let mut child = startup_fixture(&env::current_exe().unwrap());
+        child.env("DUMMY_REC_DELAY_SETUP", "1");
         let error = start_setup(stage, &mut child, 10).unwrap_err();
         assert!(error.contains("timed out"));
         assert!(!signal_ready(stage));
@@ -643,6 +654,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "subprocess fixture for Windows update handoff tests"]
     fn startup_child() {
         if env::var_os("DUMMY_REC_DELAY_SETUP").is_some() {
             thread::sleep(Duration::from_millis(250));
@@ -655,20 +667,21 @@ mod tests {
 
     #[test]
     fn verified_swap_locked_destination_and_failed_restart_rollback() {
-        let temp = Temp::new();
-        let target = temp.0.join(EXE);
-        let settings = temp.0.join("settings.json");
-        let audio = temp.0.join("Recordings");
-        fs::create_dir(&audio).unwrap();
-        fs::write(audio.join("saved.wav"), b"saved").unwrap();
-        fs::write(&settings, b"original preferences").unwrap();
         let original = fs::read(env::current_exe().unwrap()).unwrap();
         // Distinguish a new artifact while retaining valid native version resources.
         let mut updated = original.clone();
         updated.extend_from_slice(b"fixture overlay");
         let hash = sha256(&updated).unwrap();
-        fs::write(&target, &original).unwrap();
         for mode in ["locked", "changed", "rollback", "early_exit", "success"] {
+            // Never replace an image just executed by a previous test case.
+            let temp = Temp::new();
+            let target = temp.0.join(EXE);
+            let settings = temp.0.join("settings.json");
+            let audio = temp.0.join("Recordings");
+            fs::create_dir(&audio).unwrap();
+            fs::write(audio.join("saved.wav"), b"saved").unwrap();
+            fs::write(&settings, b"original preferences").unwrap();
+            fs::write(&target, &original).unwrap();
             let dir = Folder(new_folder(&temp.0).unwrap());
             write_new(&dir.0.join(HELPER), &original).unwrap();
             write_new(
@@ -695,15 +708,14 @@ mod tests {
                     Err("fixture restart failed".into())
                 } else {
                     let stage = dir.0.file_name().unwrap().to_str().unwrap();
-                    let mut child = Command::new(&target);
-                    child
-                        .args(["--exact", "update::install::tests::startup_child"])
-                        .env_remove("DUMMY_REC_TEST_READY")
-                        .stdout(std::process::Stdio::null());
+                    let mut child = startup_fixture(&target);
                     if mode == "success" {
                         child.env("DUMMY_REC_TEST_READY", stage);
                     }
-                    start_confirmed(stage, &mut child)
+                    // Readiness precedes process exit. Reap the fixture before deleting its EXE.
+                    let mut started = start_confirmed(stage, &mut child)?;
+                    assert!(started.wait().unwrap().success());
+                    Ok(())
                 }
             });
             drop(guard);
@@ -730,7 +742,8 @@ mod tests {
             );
             assert_eq!(fs::read(&settings).unwrap(), b"original preferences");
             assert_eq!(fs::read(audio.join("saved.wav")).unwrap(), b"saved");
+            drop(dir);
+            assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 3);
         }
-        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 3);
     }
 }

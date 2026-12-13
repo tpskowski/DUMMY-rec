@@ -122,6 +122,11 @@ pub struct Settings {
     pub auto_updates: bool,
     #[serde(default = "checks_enabled")]
     pub cleanup_reminders: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::transcription::Config::disabled"
+    )]
+    pub transcription: crate::transcription::Config,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -151,6 +156,7 @@ impl Default for Settings {
             theme: Default::default(),
             auto_updates: true,
             cleanup_reminders: true,
+            transcription: Default::default(),
             skipped_version: None,
             last_seen_version: None,
             show_mark: false,
@@ -599,7 +605,7 @@ fn run(
     events: Events,
     backend: Backend,
     space: fn(&Path) -> io::Result<u64>,
-) -> session::Outcome {
+) -> Result<PathBuf, String> {
     capture(options, live, events, backend, space)?
         .expect("test capture was discarded")
         .export()
@@ -941,7 +947,7 @@ fn load_manifest(dir: &Path) -> io::Result<Manifest> {
 }
 
 #[cfg(test)]
-pub fn recover(dir: &Path) -> session::Outcome {
+pub fn recover(dir: &Path) -> Result<PathBuf, String> {
     prepare_recovery(Recovery {
         dir: dir.to_owned(),
         missing: MissingTracks::new(),

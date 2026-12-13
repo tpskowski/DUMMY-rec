@@ -41,7 +41,11 @@ Choose **CLEANUP** to review the space you can reclaim. **DELETE permanently rem
 
 Starting with 1.0.0, successful exports save the output folder, filenames, sizes and modification times in `session.json`. Cleanup skips a session if an output is missing or changed. It records each intentional removal separately. Older recordings without an output list remain available for playback, but the app disables cleanup and folder deletion for them.
 
-At startup, DUMMY:rec offers to clean up eligible source tracks last modified more than 14 days ago. If eligible tracks total more than 1 GB, the offer includes all of them, including newer tracks. **Clean up** permanently removes the tracks covered by the offer. **No** skips this time. **Don't show again** disables the prompt until you turn **Offer premix cleanup at startup** back on in Settings. Manual cleanup remains available.
+At startup, DUMMY:rec offers to clean up eligible source tracks last modified more than 14 days ago. If eligible tracks total more than 1 GB, the offer includes all of them, including newer tracks. **Clean up** permanently removes the tracks covered by the offer. **No** skips this time. **Don't show again** disables the prompt until you turn **Offer premix cleanup at startup** back on in **Settings → UI**. Manual cleanup remains available.
+
+## Local transcription
+
+Choose **Settings → Transcription → Browse** and select `faster-whisper-xxl.exe`. In **Recordings**, choose **Transcribe** beside a finished mix or source track. **Transcript** opens the saved text file. See the [setup guide](docs/transcription.md) for installation, CPU and NVIDIA options, and troubleshooting.
 
 ## Files and settings
 
@@ -56,7 +60,7 @@ DUMMY:rec checks Windows media metadata about once a second, so cuts can be late
 
 ## Updates and privacy
 
-At startup, DUMMY:rec checks [GitHub Releases](https://github.com/tpskowski/DUMMY-rec/releases) at most once every 24 hours. Disable this in **Settings** or check manually under **? → Check for updates**. When a newer stable version is available, the update dialog opens as soon as the recorder is idle. Choose **REMIND ME LATER** to dismiss it for this session or **SKIP VERSION** to ignore this release. The dot beside **?** reopens a dismissed offer.
+At startup, DUMMY:rec checks [GitHub Releases](https://github.com/tpskowski/DUMMY-rec/releases) at most once every 24 hours. Disable this in **Settings → UI** or check manually under **? → Check for updates**. When a newer stable version is available, the update dialog opens as soon as the recorder is idle. Choose **REMIND ME LATER** to dismiss it for this session or **SKIP VERSION** to ignore this release. The dot beside **?** reopens a dismissed offer.
 
 Choose **UPDATE NOW** to download and verify the update. Installed copies run setup in the same folder for the same users. Approve the Windows permission prompt if asked. Portable copies replace the EXE and retain a backup until the new version opens. If you start recording during the download, choose **RESTART NOW** after export.
 

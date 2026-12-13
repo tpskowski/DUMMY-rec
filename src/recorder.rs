@@ -13,11 +13,12 @@ use eframe::egui::{
 use harmonics::waveform;
 use std::sync::atomic::Ordering::Relaxed;
 
+const VISIBLE_SOURCES: usize = 4;
 const PANEL: f32 = 296.;
 
-fn fit_height(outer: Rect, overflow: f32, work: std::ops::Range<f32>) -> Option<(f32, f32)> {
-    let growth = (overflow.ceil() + 4.).min(work.end - work.start - outer.height());
-    if overflow <= 0. || growth <= 0. {
+fn fit_height(outer: Rect, delta: f32, work: std::ops::Range<f32>) -> Option<(f32, f32)> {
+    let growth = delta.min(work.end - work.start - outer.height());
+    if growth.abs() < 1. {
         return None;
     }
     let top = outer.top().clamp(
@@ -28,12 +29,33 @@ fn fit_height(outer: Rect, overflow: f32, work: std::ops::Range<f32>) -> Option<
 }
 
 impl App {
-    pub(super) fn fit_sources(&mut self, ctx: &egui::Context, overflow: f32) {
+    pub(super) fn source_list(&mut self, ui: &mut Ui, switching: bool) {
         let count = self.settings.tracks.len();
-        let previous = std::mem::replace(&mut self.last_source_count, count);
-        if count <= previous || overflow <= 0. {
+        let visible = count.min(VISIBLE_SOURCES);
+        let available = ui.available_height();
+        let mut scroll = egui::ScrollArea::vertical();
+        if count > VISIBLE_SOURCES
+            && let Some((VISIBLE_SOURCES, height)) = self.source_fit
+        {
+            scroll = scroll.max_height(height);
+        }
+        let sources = scroll.show(ui, |ui| {
+            if !self.compact {
+                ui.add_enabled_ui(self.job.is_none(), |ui| self.session_warnings(ui));
+            }
+            self.tracks(ui)
+        });
+        // Wait for the new layout width or the removal to be reflected in the rows.
+        if switching || self.settings.tracks.len() != count {
+            ui.ctx().request_repaint();
             return;
         }
+        let height = (sources.content_size.y - sources.inner).ceil();
+        let previous = self.source_fit.replace((visible, height));
+        if previous.is_some_and(|(rows, _)| rows == visible) {
+            return;
+        }
+        let ctx = ui.ctx();
         let Some((inner, outer)) = ctx.input(|i| {
             let v = i.viewport();
             if v.maximized == Some(true) || v.fullscreen == Some(true) || v.minimized == Some(true)
@@ -47,7 +69,10 @@ impl App {
         let Some(work) = crate::windows::work_area(outer, ctx.pixels_per_point()) else {
             return;
         };
-        if let Some((growth, top)) = fit_height(outer, overflow, work) {
+        let target = (inner.height() - available + height + 2.)
+            .ceil()
+            .max(self.min_size().y);
+        if let Some((growth, top)) = fit_height(outer, target - inner.height(), work) {
             if top != outer.top() {
                 ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(
                     outer.left(),
@@ -72,24 +97,18 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
         }
         self.compact = compact;
-        let (min, size) = if compact {
-            let rows = self.settings.tracks.len().clamp(1, 6) as f32;
-            let captions = self
-                .settings
-                .tracks
-                .iter()
-                .take(6)
-                .filter(|t| self.media.label(&t.source).is_some())
-                .count();
-            (
-                vec2(420., 195.),
-                vec2(480., 170. + rows * 42. + captions as f32 * 24.),
-            )
+        self.source_fit = None;
+        let size = if compact {
+            vec2(480., self.timeline_size.y)
         } else {
-            (vec2(420., 350.), self.timeline_size)
+            self.timeline_size
         };
-        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(min));
+        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(self.min_size()));
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+    }
+
+    fn min_size(&self) -> egui::Vec2 {
+        vec2(420., if self.compact { 195. } else { 350. })
     }
 
     pub(super) fn chrome(&mut self, ui: &mut Ui) {
@@ -239,7 +258,9 @@ impl App {
         }
     }
 
-    pub(super) fn tracks(&mut self, ui: &mut Ui) {
+    // Return the height beyond the first four sources, including inter-row spacing.
+    fn tracks(&mut self, ui: &mut Ui) -> f32 {
+        let mut fourth_bottom = None;
         let mut remove = None;
         let compact = self.compact;
         let busy = self.job.is_some();
@@ -415,6 +436,9 @@ impl App {
                     }
                 }
             });
+            if i + 1 == VISIBLE_SOURCES {
+                fourth_bottom = Some(row.response.rect.bottom());
+            }
             rows.push(row.response);
             if let Some(s) = status {
                 s.controls.muted.store(t.muted, Relaxed);
@@ -425,10 +449,11 @@ impl App {
                 ui.ctx().request_repaint();
             }
         }
+        let extra = fourth_bottom.map_or(0., |bottom| ui.min_rect().bottom() - bottom);
         if let Some(i) = remove {
             if live.is_some() {
                 self.change = Some(crate::SourceChange::Remove(i));
-                return;
+                return extra;
             }
             self.mix_preview = None;
             let removed = self.settings.tracks.remove(i);
@@ -447,6 +472,7 @@ impl App {
             self.dirty = true;
             ui.ctx().request_repaint();
         }
+        extra
     }
 }
 
@@ -625,11 +651,12 @@ pub(crate) mod tests {
         App {
             updates: Default::default(),
             settings_open: false,
+            settings_tab: Default::default(),
             change: None,
             media: Default::default(),
             activity: Default::default(),
             compact: false,
-            last_source_count: 0,
+            source_fit: None,
             timeline_size: vec2(820., 590.),
             wizard: None,
             default_input: None,
@@ -712,55 +739,83 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn growth_stays_inside_work_area_and_only_follows_additions() {
+    fn source_resize_stays_inside_work_area() {
         let outer = Rect::from_min_size(egui::pos2(100., 300.), vec2(820., 600.));
         assert_eq!(fit_height(outer, 0., 0.0..1000.), None);
-        assert_eq!(fit_height(outer, 60., 0.0..1000.), Some((64., 300.)));
-        assert_eq!(fit_height(outer, 120., 0.0..1000.), Some((124., 276.)));
+        assert_eq!(fit_height(outer, 60., 0.0..1000.), Some((60., 300.)));
+        assert_eq!(fit_height(outer, 120., 0.0..1000.), Some((120., 280.)));
         assert_eq!(fit_height(outer, 800., 40.0..1000.), Some((360., 40.)));
-        assert_eq!(fit_height(outer, 800., 0.0..500.), None);
+        assert_eq!(fit_height(outer, -80., 0.0..1000.), Some((-80., 300.)));
     }
 
     #[test]
-    fn measured_sources_grow_timeline_on_launch_and_add_only() {
-        let ctx = Context::default();
-        let mut app = fixture();
-        app.settings.theme.apply(&ctx);
-        app.settings
-            .tracks
-            .push(Track::new(Source::Discord, "Discord"));
-        app.settings
-            .tracks
-            .push(Track::new(Source::Spotify, "Spotify"));
-        let render = |app: &mut App| {
-            let screen = Rect::from_min_size(Pos2::ZERO, vec2(820., 350.));
-            let mut input = RawInput {
-                screen_rect: Some(screen),
-                ..Default::default()
+    fn both_layouts_fit_additions_and_removals_up_to_four_sources() {
+        for compact in [false, true] {
+            let ctx = Context::default();
+            let mut app = fixture();
+            app.compact = compact;
+            app.settings.theme.apply(&ctx);
+            let width = if compact { 480. } else { 820. };
+            let render = |app: &mut App, height| {
+                let screen = Rect::from_min_size(Pos2::ZERO, vec2(width, height));
+                let mut input = RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let v = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+                v.inner_rect = Some(screen);
+                v.outer_rect = Some(screen.expand(8.));
+                let mut out = ctx.run_ui(input, |ui| app.recorder_ui(ui));
+                out.textures_delta.clear();
+                out.viewport_output[&egui::ViewportId::ROOT]
+                    .commands
+                    .iter()
+                    .find_map(|cmd| match cmd {
+                        ViewportCommand::InnerSize(size) => Some(*size),
+                        _ => None,
+                    })
             };
-            let v = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
-            v.inner_rect = Some(screen);
-            v.outer_rect = Some(screen.expand(8.));
-            let mut out = ctx.run_ui(input, |ui| app.recorder_ui(ui));
-            out.textures_delta.clear();
-            out.viewport_output[&egui::ViewportId::ROOT]
-                .commands
-                .iter()
-                .find_map(|cmd| match cmd {
-                    ViewportCommand::InnerSize(size) => Some(*size),
-                    _ => None,
-                })
-        };
-        let launch = render(&mut app).unwrap();
-        assert_eq!(launch.x, 820.);
-        assert!(launch.y > 350.);
-        assert_eq!(render(&mut app), None);
-        app.settings.tracks.pop();
-        assert_eq!(render(&mut app), None);
-        app.settings
-            .tracks
-            .push(Track::new(Source::Firefox, "Firefox"));
-        assert!(render(&mut app).is_some());
+            let one = render(&mut app, 590.).unwrap();
+            assert_eq!(one.x, width);
+            assert!(one.y < 590.);
+            assert_eq!(render(&mut app, one.y), None);
+            let mut size = one;
+            for source in [Source::Spotify, Source::Chrome, Source::Firefox] {
+                app.settings.tracks.push(Track::new(source, "Source"));
+                let next = render(&mut app, size.y).unwrap();
+                assert!(next.y > size.y, "{next:?} after {size:?}");
+                size = next;
+            }
+            app.settings
+                .tracks
+                .push(Track::new(Source::Discord, "Fifth"));
+            assert_eq!(render(&mut app, size.y), None);
+            let rows = frame(&mut app, &ctx, vec2(width, 950.), vec![]);
+            assert!(!rows.iter().any(|(name, _)| name == "Fifth"));
+            let positions: Vec<_> = rows.iter().filter(|(name, _)| name == "Source").collect();
+            assert_eq!(positions.len(), 3);
+            frame(
+                &mut app,
+                &ctx,
+                size,
+                vec![
+                    Event::PointerMoved(positions[1].1),
+                    Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                        delta: vec2(0., -1000.),
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+            let scrolled = frame(&mut app, &ctx, size, vec![]);
+            assert!(scrolled.iter().any(|(name, _)| name == "Fifth"));
+            app.settings.tracks.pop();
+            assert_eq!(render(&mut app, size.y), None);
+            app.settings.tracks.pop();
+            assert!(render(&mut app, size.y).unwrap().y < size.y);
+        }
     }
 
     fn poll_until(app: &mut App, ctx: &Context, done: impl Fn(&App) -> bool) {
@@ -798,7 +853,7 @@ pub(crate) mod tests {
             installed: false,
         });
         app.test_backend = Some(|s, _| {
-            s.started("test".into(), 2);
+            s.started(2);
             s.status.connections.store(1, Relaxed);
             s.packet(Some(0), false, &signal(12000, 2));
             crate::session::tests::wait_for_stop(&s.status);
@@ -943,7 +998,7 @@ pub(crate) mod tests {
                     live,
                     events,
                     |s, _| {
-                        s.started("test".into(), 2);
+                        s.started(2);
                         s.status.connections.store(1, Relaxed);
                         s.packet(Some(0), false, &signal(12000, 2));
                         crate::session::tests::wait_for_stop(&s.status);
@@ -1093,6 +1148,24 @@ pub(crate) mod tests {
         let size = app.timeline_size;
         click(&mut app, &ctx, size, "Keep editing");
         assert!(app.close_error.is_none() && app.dirty);
+    }
+
+    #[test]
+    fn transcription_exit_can_be_aborted_or_cancel_the_job() {
+        let mut app = fixture();
+        let ctx = Context::default();
+        app.settings.theme.apply(&ctx);
+        let size = vec2(420., 195.);
+        app.compact = true;
+        let progress = crate::transcription::Progress::new(std::path::Path::new("mix.mp3"));
+        let cancel = progress.cancel.clone();
+        app.recordings.progress = Some(progress);
+        app.close = true;
+        click(&mut app, &ctx, size, "Keep app open");
+        assert!(!app.close && !cancel.load(Relaxed));
+        app.close = true;
+        click(&mut app, &ctx, size, "Cancel transcription and exit");
+        assert!(app.close && cancel.load(Relaxed));
     }
 
     #[test]
@@ -1749,6 +1822,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn transcription_guidance_follows_model_and_device() {
+        let mut app = fixture();
+        let ctx = Context::default();
+        app.settings.theme.apply(&ctx);
+        let size = app.timeline_size;
+        click(&mut app, &ctx, size, "\u{2699}");
+        click(&mut app, &ctx, size, "Transcription");
+        let rows = frame(&mut app, &ctx, size, vec![]);
+        for name in ["Installation guide", "Setup notes", "Downloads"] {
+            assert!(rows.iter().any(|(s, _)| s == name), "{rows:?}");
+        }
+        app.settings.transcription = serde_json::from_value(serde_json::json!({
+            "executable": r"C:\Tools\faster-whisper-xxl.exe"
+        }))
+        .unwrap();
+        let rows = frame(&mut app, &ctx, size, vec![]);
+        let auto = if let Some(gpu) = crate::windows::nvidia_adapter() {
+            assert!(rows.iter().any(|(s, _)| s.contains(&gpu.name)));
+            "Auto (CUDA)"
+        } else {
+            "Auto (CPU)"
+        };
+        assert!(rows.iter().any(|(s, _)| s == auto));
+        click(&mut app, &ctx, size, "NVIDIA CUDA");
+        let rows = frame(&mut app, &ctx, size, vec![]);
+        assert!(rows.iter().any(|(s, _)| s == "+ ~8 GB VRAM"));
+        click(&mut app, &ctx, size, "Small");
+        click(&mut app, &ctx, size, "CPU");
+        let rows = frame(&mut app, &ctx, size, vec![]);
+        assert!(rows.iter().any(|(s, _)| s == "~4 GB RAM"));
+        assert!(!rows.iter().any(|(s, _)| s.starts_with("+ ~")));
+    }
+
+    #[test]
     fn settings_groups_controls_and_returns_from_favorites() {
         let mut app = fixture();
         let ctx = Context::default();
@@ -1760,8 +1867,19 @@ pub(crate) mod tests {
             "Original" | "Edit favorites" | "Output settings"
         )));
         click(&mut app, &ctx, size, "\u{2699}");
+        click(&mut app, &ctx, size, "Output settings");
         click(&mut app, &ctx, size, "Keep separate tracks");
         assert!(!app.settings.keep);
+        click(&mut app, &ctx, size, "Transcription");
+        let rows = frame(&mut app, &ctx, size, vec![]);
+        assert!(rows.iter().any(|(label, _)| label == "Browse"));
+        assert!(
+            !rows.iter().any(|(label, _)| matches!(
+                label.as_str(),
+                "Keep separate tracks" | "Edit favorites"
+            ))
+        );
+        click(&mut app, &ctx, size, "UI");
         click(&mut app, &ctx, size, "Edit favorites");
         assert!(app.wizard.is_some() && app.settings_open);
         click(&mut app, &ctx, size, "Cancel");
@@ -1811,6 +1929,29 @@ pub(crate) mod tests {
                 Theme::Original
             );
         }
+    }
+
+    #[test]
+    fn about_grows_to_fit_update_status() {
+        let mut app = fixture();
+        let ctx = Context::default();
+        app.settings.theme.apply(&ctx);
+        let size = app.timeline_size;
+        let height = || {
+            ctx.memory(|m| {
+                m.area_rect(egui::Id::unique(Some("About DUMMY:rec")))
+                    .unwrap()
+                    .height()
+            })
+        };
+        click(&mut app, &ctx, size, "?");
+        frame(&mut app, &ctx, size, vec![]);
+        let initial = height();
+        // The fixture has no storage, so this produces a local status without network access.
+        click(&mut app, &ctx, size, "Check for updates");
+        let rows = frame(&mut app, &ctx, size, vec![]);
+        assert!(height() > initial && height() < size.y);
+        assert!(rows.iter().any(|(text, _)| text == "Third-party notices"));
     }
 
     #[test]
@@ -1949,6 +2090,7 @@ pub(crate) mod tests {
 
     #[test]
     fn upgrade_highlights_once_per_profile_without_network() {
+        const NOTES: &str = "New feature\nAnother improvement";
         let temp = crate::session::tests::Temp::new();
         let mut app = fixture();
         let path = temp.0.join("settings.json");
@@ -1959,7 +2101,7 @@ pub(crate) mod tests {
         });
         app.settings.auto_updates = false;
         app.settings.onboarding_done = false;
-        app.init_release_notes(false);
+        app.init_release_notes_with(false, NOTES);
         assert!(!app.updates.popup_open());
         assert_eq!(
             app.settings.last_seen_version.as_deref(),
@@ -1967,38 +2109,35 @@ pub(crate) mod tests {
         );
         app.settings.onboarding_done = true;
         app.settings.last_seen_version = Some("1.0.0".into());
-        app.init_release_notes(false);
+        app.init_release_notes_with(true, "");
+        assert!(!app.updates.popup_open(), "upgrade without release notes");
+        assert_eq!(app.settings.last_seen_version.as_deref(), Some("1.0.0"));
+        app.init_release_notes_with(false, NOTES);
         let ctx = Context::default();
         app.settings.theme.apply(&ctx);
         let size = vec2(420., 350.);
         frame(&mut app, &ctx, size, vec![]);
         let rows = frame(&mut app, &ctx, size, vec![]);
         assert!(rows.iter().any(|(s, _)| s.contains("What's new")));
-        assert!(
-            !rows
-                .iter()
-                .any(|(s, _)| s.contains("##") || s.contains("**") || s.contains("How to update"))
-        );
-        assert!(
-            rows.iter()
-                .any(|(s, _)| s.contains("Fixture update highlights"))
-        );
+        for line in NOTES.lines() {
+            assert!(rows.iter().any(|(s, _)| s == line), "{rows:?}");
+        }
         assert_eq!(app.settings.last_seen_version.as_deref(), Some("1.0.0"));
         assert!(!path.exists(), "showing notes must not acknowledge them");
         click(&mut app, &ctx, size, "GOT IT");
         assert!(!app.updates.popup_open());
         app.settings = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        app.init_release_notes(true);
+        app.init_release_notes_with(true, NOTES);
         assert!(!app.updates.popup_open());
         app.settings.last_seen_version = None;
-        app.init_release_notes(false);
+        app.init_release_notes_with(false, NOTES);
         assert!(app.updates.popup_open(), "legacy profile");
         app.settings.last_seen_version = Some("99.0.0".into());
-        app.init_release_notes(true);
+        app.init_release_notes_with(true, NOTES);
         assert!(!app.updates.popup_open(), "downgrade");
         app.settings.last_seen_version = None;
         app.settings.onboarding_done = false;
-        app.init_release_notes(true);
+        app.init_release_notes_with(true, NOTES);
         assert!(app.updates.popup_open(), "upgrade flag");
         assert!(!app.updates.checking());
     }

@@ -1,5 +1,8 @@
 use std::{env, fs, path::PathBuf, process::Command};
 
+#[path = "src/highlights.rs"]
+mod highlights;
+
 fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -11,14 +14,9 @@ fn main() {
     let version = env!("CARGO_PKG_VERSION");
     // Include only the user-facing bullets for this version, never upgrade instructions.
     println!("cargo:rerun-if-changed=docs/releases");
+    println!("cargo:rerun-if-changed=src/highlights.rs");
     let notes = match fs::read_to_string(format!("docs/releases/v{version}.md")) {
-        Ok(text) => text
-            .lines()
-            .take_while(|line| !line.starts_with("## "))
-            .filter_map(|line| line.strip_prefix("- "))
-            .map(|line| line.replace("**", "").replace('`', ""))
-            .collect::<Vec<_>>()
-            .join("\n"),
+        Ok(text) => highlights::extract(&text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => panic!("Cannot read release notes: {e}"),
     };

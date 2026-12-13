@@ -48,7 +48,6 @@ struct Release {
     html_url: String,
     draft: bool,
     prerelease: bool,
-    body: Option<String>,
     assets: Vec<Asset>,
 }
 
